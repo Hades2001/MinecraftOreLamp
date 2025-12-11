@@ -1,6 +1,16 @@
 {
     "files.associations": {
         "freertos.h": "c",
-        "esp_system.h": "c"
+        "esp_system.h": "c",
+        "esp_netif.h": "c",
+        "esp_wifi.h": "c",
+        "task.h": "c",
+        "makerhub.h": "c",
+        "stdlib.h": "c",
+        "esp_http_server.h": "c",
+        "esp_log.h": "c",
+        "stdbool.h": "c",
+        "sdkconfig.h": "c",
+        "http_parser.h": "c"
     }
 }
