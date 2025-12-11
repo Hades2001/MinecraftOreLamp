@@ -290,8 +290,12 @@ void app_main(void)
     makerhub_init();
 
     led_strip_init();
-    start_webserver();
 
+    if (wifi_wait_connected(10000))
+    {
+        start_webserver();
+    }
+    
     while(1){
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

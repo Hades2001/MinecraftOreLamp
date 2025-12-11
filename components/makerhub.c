@@ -22,6 +22,9 @@ static dev_comm_ctx_t g_comm_ctx = {
         .s_rx_data_index = 0,
     },
     .sta_netif = NULL,
+    .slot1            = {0},
+    .slot2            = {0},
+    .slot3            = {0},
 };
 
 
@@ -60,18 +63,18 @@ static esp_err_t save_wifi_and_custom_to_nvs()
     err = nvs_set_str(h, NVS_KEY_WIFI_PASS, g_comm_ctx.pass);
     if (err != ESP_OK) goto out;
     }
-    //if (slot1) {
-    //err = nvs_set_str(h, NVS_KEY_SLOT1, slot1);
-    //if (err != ESP_OK) goto out;
-    //}
-    //if (slot2) {
-    //err = nvs_set_str(h, NVS_KEY_SLOT2, slot2);
-    //if (err != ESP_OK) goto out;
-    //}
-    //if (slot3) {
-    //err = nvs_set_str(h, NVS_KEY_SLOT3, slot3);
-    //if (err != ESP_OK) goto out;
-    //}
+    if (g_comm_ctx.slot1[0] != '\0') {
+    err = nvs_set_str(h, NVS_KEY_SLOT1, g_comm_ctx.slot1);
+    if (err != ESP_OK) goto out;
+    }
+    if (g_comm_ctx.slot2[0] != '\0') {
+    err = nvs_set_str(h, NVS_KEY_SLOT2, g_comm_ctx.slot2);
+    if (err != ESP_OK) goto out;
+    }
+    if (g_comm_ctx.slot3[0] != '\0') {
+    err = nvs_set_str(h, NVS_KEY_SLOT3, g_comm_ctx.slot3);
+    if (err != ESP_OK) goto out;
+    }
     err = nvs_commit(h);
     out:
     nvs_close(h);
@@ -143,16 +146,16 @@ static void wifi_scan_update_cache(void)
     if (!g_comm_ctx.wifi_enabled) return;
 
     // 只在未连接时才扫描
-    if (g_comm_ctx.wifi_connected) {
-        ESP_LOGI(TAG, "Skip Wi-Fi scan: already connected.");
-        return;
-    }
+    //if (g_comm_ctx.wifi_connected) {
+    //    ESP_LOGI(TAG, "Skip Wi-Fi scan: already connected.");
+    //    return;
+    //}
 
     wifi_scan_config_t scan_cfg = {
         .ssid = NULL,
         .bssid = NULL,
         .channel = 0,
-        .show_hidden = true,
+        .show_hidden = false,
     };
 
     ESP_LOGI(TAG, "Start Wi-Fi scan (disconnected state)...");
@@ -269,49 +272,49 @@ static void wifi_init_sta(void)
     ESP_LOGI(TAG, "Wi-Fi STA init done.");
 }
 
-#else
-
-static void wifi_init_sta(void)
+bool wifi_is_connected(void)
 {
-    ESP_LOGW(TAG, "Wi-Fi disabled by macro.");
-    return;
+    return g_comm_ctx.wifi_connected;
 }
 
-static void wifi_scan_update_cache(void)
+bool wifi_wait_connected(int timeout_ms)
 {
-    ESP_LOGW(TAG, "Wi-Fi disabled by macro.");
-    return;
+    int start_time = xTaskGetTickCount();
+    while (!g_comm_ctx.wifi_connected) {
+        if (xTaskGetTickCount() - start_time > timeout_ms / portTICK_PERIOD_MS) {
+            ESP_LOGW(TAG, "WiFi connect timeout");
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    ESP_LOGI(TAG, "WiFi connected");
+    return true;
 }
 
-static void wifi_reload_from_nvs_and_reconnect(void)
+void wifi_get_ip(char *ip, size_t size)
 {
-    ESP_LOGW(TAG, "Wi-Fi disabled by macro.");
-    return;
+    strncpy(ip, g_comm_ctx.ip, size);
 }
 
-static void wifi_reload_from_nvs_and_reconnect(void)
-{
-    ESP_LOGW(TAG, "Wi-Fi disabled by macro.");
-    return;
-}
 #endif
+
 
 #if MAKERHUB_WIFI_SCAN_ENABLED && MAKERHUB_WIFI_ENABLED
 
 static void wifi_scan_task(void *arg)
 {
     // 可选：启动前稍等一下，让 WiFi 初始化起来
-    vTaskDelay(pdMS_TO_TICKS(3000));
+    vTaskDelay(pdMS_TO_TICKS(1000));
 
     while (1) {
         // 如果未连接网络，就尝试更新扫描结果
-        if (!g_comm_ctx.wifi_connected) {
-            wifi_scan_update_cache();
-        } else {
-            // 已连接时什么也不做，只是保持 scan_list 为上一次缓存
-            ESP_LOGD(TAG, "wifi_scan_task: connected, skip scan.");
-        }
-
+        //if (!g_comm_ctx.wifi_connected) {
+        //    wifi_scan_update_cache();
+        //} else {
+        //    // 已连接时什么也不做，只是保持 scan_list 为上一次缓存
+        //    ESP_LOGD(TAG, "wifi_scan_task: connected, skip scan.");
+        //}
+        wifi_scan_update_cache();
         vTaskDelay(pdMS_TO_TICKS(MAKERHUB_WIFI_SCAN_INTERVAL_MS));
     }
 }
@@ -331,11 +334,7 @@ static void wifi_scan_task_start(void)
         ESP_LOGW(TAG, "Failed to create wifi_scan_task");
     }
 }
-#else
-static void wifi_scan_task_start(void)
-{
-    // Do nothing
-}
+
 #endif
 static void uart_send_json_line(const char *json_str)
 {
@@ -417,9 +416,11 @@ static void handle_config_update(const uint8_t *data, uint16_t len)
     cJSON_Delete(root);
     free(json);
 
-    if (err == ESP_OK && g_comm_ctx.ssid[0] != '\0' && g_comm_ctx.pass[0] != '\0') {
-        wifi_reload_from_nvs_and_reconnect();
-    }
+    #if MAKERHUB_WIFI_ENABLED
+        if (err == ESP_OK && g_comm_ctx.ssid[0] != '\0' && g_comm_ctx.pass[0] != '\0') {
+            wifi_reload_from_nvs_and_reconnect();
+        }
+    #endif
 }
 
 static void handle_status_request(const uint8_t *data, uint16_t len)

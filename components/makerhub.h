@@ -25,11 +25,13 @@
 
 #define MAKERHUB_WIFI_ENABLED   1   // 1: enable Wi-Fi, 0: build without Wi-Fi
 
-// Wi-Fi 扫描开关（编译时）
 #define MAKERHUB_WIFI_SCAN_ENABLED     1   // 1: enable background Wi-Fi scan, 0: disable
 
-// Wi-Fi 扫描间隔（仅在未连接网络时生效）
-#define MAKERHUB_WIFI_SCAN_INTERVAL_MS (10 * 1000)   // 30 秒扫一次
+#define ROOTMAKER_CPU_USAGE_ENABLED       1      // 1: enable CPU usage monitor
+
+#define ROOTMAKER_CPU_USAGE_INTERVAL_MS   1000   // sampling interval in ms
+
+#define MAKERHUB_WIFI_SCAN_INTERVAL_MS (10 * 1000)   // 10 秒扫一次
 
 #define MAKERHUB_WIFI_SSID_MAX_LEN 32
 
@@ -39,14 +41,14 @@
 
 #define MAX_SCAN_AP  16
 
-#define STA_SSID              "CMCC-SORZ"
-#define STA_PASS              "666999..."
+#define STA_SSID              "RootMaker"
+#define STA_PASS              "12345678"
 
 /* ==== UART0 protocol config ==== */
 #define UART_PORT              UART_NUM_0
 #define UART_BAUD_RATE         115200
 #define UART_RX_BUF_SIZE       2048
-#define UART_FRAME_MAX_DATA    1024   // LENGTH 最大 1024 字节:contentReference[oaicite:3]{index=3}
+#define UART_FRAME_MAX_DATA    1024   // LENGTH MAX = 1024 bytes
 
 /* Serial frame header & CMDs */
 #define FRAME_HEADER_0         0xAA
@@ -115,11 +117,17 @@ typedef struct {
     } wifi_scan_list[MAX_SCAN_AP];
 
     // 可以预留一些串口协议相关字段（例如最近一次 seq、错误计数等）
-    makerhub_protocol_t makerhub_protocol;
     uint32_t last_rx_seq;
     uint32_t last_tx_seq;
+    makerhub_protocol_t makerhub_protocol;
 } dev_comm_ctx_t;
 
 void makerhub_init(void);
+
+#if MAKERHUB_WIFI_ENABLED
+bool wifi_is_connected(void);
+bool wifi_wait_connected(int timeout_ms);
+void wifi_get_ip(char *ip, size_t size);
+#endif
 
 #endif
