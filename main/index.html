@@ -1,215 +1,231 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <title>RootMaker Ore Lamp RGBW Demo</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101714">
+  <title>矿石灯 · Mountain Light</title>
   <style>
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: #111;
-      color: #eee;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      padding: 16px;
-    }
-    h1 {
-      font-size: 20px;
-      margin: 8px 0 16px;
-      text-align: center;
-    }
-    .ores {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(120px, 150px));
-      gap: 12px;
-      max-width: 340px;
-      width: 100%;
-      margin-bottom: 24px;
-    }
-    .ore-card {
-      background: #1c1c1c;
-      border-radius: 12px;
-      padding: 8px;
-      text-align: center;
-      cursor: pointer;
-      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
-      box-shadow: 0 4px 10px rgba(0,0,0,0.6);
-    }
-    .ore-card:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 8px 20px rgba(0,0,0,0.7);
-      background: #262626;
-    }
-    .ore-card img {
-      width: 100%;
-      border-radius: 8px;
-      display: block;
-    }
-    .ore-name {
-      margin-top: 6px;
-      font-size: 14px;
-    }
-    .picker-box {
-      margin-top: 8px;
-      background: #1c1c1c;
-      border-radius: 12px;
-      padding: 12px 16px;
-      width: 100%;
-      max-width: 340px;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.7);
-    }
-    .picker-title {
-      font-size: 14px;
-      margin-bottom: 8px;
-    }
-    #colorPicker {
-      width: 100%;
-      height: 44px;
-      padding: 0;
-      border: none;
-      border-radius: 8px;
-      background: transparent;
-    }
-    .w-row {
-      margin-top: 12px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    #wSlider {
-      flex: 1;
-    }
-    .w-label {
-      font-size: 13px;
-      white-space: nowrap;
-    }
-    .w-value {
-      font-size: 12px;
-      min-width: 36px;
-      text-align: right;
-      opacity: 0.8;
-    }
-    .footer {
-      margin-top: 12px;
-      font-size: 11px;
-      opacity: 0.7;
-      text-align: center;
-      max-width: 340px;
-    }
+    :root { color-scheme: dark; --bg:#101714; --panel:#19221d; --line:#303c33; --text:#eef2e9; --muted:#a5b1a5; --accent:#c6ee98; --glow:#00ffff; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font-family:Inter,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+    button,input { font:inherit; }
+    button { cursor:pointer; color:inherit; }
+    button:disabled { cursor:wait; opacity:.5; }
+    button:focus-visible,input:focus-visible { outline:2px solid var(--accent); outline-offset:5px; }
+    .shell { max-width:1080px; margin:auto; padding:32px 32px 22px; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding-bottom:28px; border-bottom:1px solid var(--line); }
+    .brand { display:flex; align-items:center; gap:12px; }
+    .logo { width:34px; height:34px; background:var(--accent); border-radius:9px; display:grid; place-items:center; color:#23351a; font-size:22px; }
+    .brand strong { font-size:14px; letter-spacing:2px; }
+    .brand small { display:block; color:var(--muted); font-size:10px; letter-spacing:3px; margin-top:4px; }
+    .connection { border:1px solid var(--line); background:transparent; border-radius:30px; padding:9px 13px; display:flex; align-items:center; gap:8px; font-size:12px; }
+    .dot { width:6px; height:6px; border-radius:50%; background:#b8aa80; }
+    .connection[data-state="online"] .dot { background:var(--accent); box-shadow:0 0 8px #c6ee9855; }
+    .connection[data-state="error"] .dot { background:#ff9c86; }
+    .intro { margin:34px 0 26px; display:flex; justify-content:space-between; align-items:end; gap:16px; }
+    .eyebrow { color:var(--accent); letter-spacing:2px; font-size:10px; font-weight:600; margin:0 0 12px; }
+    h1 { margin:0; font-size:30px; font-weight:600; letter-spacing:-1px; }
+    .intro p:last-child { color:var(--muted); font-size:13px; line-height:1.8; margin:12px 0 0; }
+    .edition { color:var(--muted); font:11px ui-monospace,monospace; white-space:nowrap; padding-bottom:5px; }
+    .layout { display:grid; grid-template-columns:1.05fr 1fr; gap:20px; }
+    .preview { position:relative; min-height:460px; border:1px solid var(--line); border-radius:22px; overflow:hidden; background:radial-gradient(ellipse at 50% 55%,#263b30 0%,#19231d 62%); display:flex; flex-direction:column; }
+    .preview::before { content:""; position:absolute; inset:0; background-image:linear-gradient(#ffffff03 1px,transparent 1px),linear-gradient(90deg,#ffffff03 1px,transparent 1px); background-size:30px 30px; pointer-events:none; }
+    .preview-top { display:flex; align-items:center; justify-content:space-between; padding:24px; z-index:1; }
+    .label { font-size:11px; color:var(--muted); letter-spacing:1px; }
+    .chip { border:1px solid #526047; color:var(--accent); padding:5px 9px; border-radius:6px; font:10px ui-monospace,monospace; }
+    .stage { flex:1; min-height:250px; display:grid; place-items:center; position:relative; }
+    .halo { position:absolute; width:190px; height:130px; border-radius:50%; background:var(--glow); filter:blur(70px); opacity:.23; transition:background .3s,opacity .3s; }
+    .ore-hero { width:176px; height:176px; object-fit:contain; image-rendering:pixelated; filter:drop-shadow(0 22px 15px #0007); position:relative; transition:transform .35s,opacity .3s; }
+    .preview:hover .ore-hero { transform:translateY(-5px); }
+    .preview.off .halo { opacity:0; }
+    .preview.off .ore-hero { opacity:.3; }
+    .preview-bottom { position:relative; padding:16px 24px 26px; }
+    .preview-bottom h2 { font-size:24px; font-weight:500; margin:0 0 6px; }
+    .preview-bottom p { margin:0; color:var(--muted); font-size:12px; }
+    .channels { display:flex; gap:20px; border-top:1px solid var(--line); padding-top:18px; margin-top:22px; font:11px ui-monospace,monospace; color:var(--muted); }
+    .channels b { color:var(--text); margin-left:5px; font-weight:500; }
+    .controls { border:1px solid var(--line); border-radius:22px; padding:24px; background:var(--panel); }
+    fieldset { border:0; padding:0; margin:0; min-width:0; }
+    fieldset:disabled { opacity:.5; }
+    .section-title { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+    h2,h3 { margin:0; }
+    .section-title h2 { font-size:16px; font-weight:500; }
+    .section-title p { margin:6px 0 0; font-size:11px; color:var(--muted); }
+    .power { width:46px; height:27px; border:0; border-radius:20px; background:#414a41; padding:4px; transition:background .2s; }
+    .power span { display:block; width:19px; height:19px; background:#e6eedf; border-radius:50%; transition:transform .2s; }
+    .power[aria-checked="true"] { background:var(--accent); }
+    .power[aria-checked="true"] span { background:#28351e; transform:translateX(19px); }
+    .divider { height:1px; background:var(--line); margin:22px 0; }
+    h3 { font-size:12px; font-weight:500; }
+    .presets { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin-top:13px; }
+    .preset { border:1px solid var(--line); background:#141d17; border-radius:11px; padding:13px 4px 10px; transition:border-color .2s,background .2s; }
+    .preset:hover { background:#263025; }
+    .preset[aria-pressed="true"] { border-color:var(--accent); background:#283425; }
+    .preset img { display:block; width:42px; height:42px; image-rendering:pixelated; object-fit:contain; margin:0 auto 10px; }
+    .preset span { font-size:11px; }
+    .slider-label { display:flex; align-items:center; justify-content:space-between; margin:22px 0 12px; font-size:12px; }
+    output { color:var(--accent); font:12px ui-monospace,monospace; }
+    input[type="range"] { appearance:none; -webkit-appearance:none; width:100%; height:6px; margin:8px 0; border-radius:8px; background:linear-gradient(to right,var(--accent) 0%,var(--accent) var(--fill,0%),#384338 var(--fill,0%),#384338 100%); cursor:pointer; touch-action:pan-y; }
+    input[type="range"]::-webkit-slider-thumb { appearance:none; width:18px; height:18px; border-radius:50%; background:#e9f5dc; border:3px solid #a7c587; box-shadow:0 0 0 4px #c6ee9812; }
+    input[type="range"]::-moz-range-thumb { width:14px; height:14px; border-radius:50%; background:#e9f5dc; border:3px solid #a7c587; }
+    .color-row { display:flex; align-items:center; gap:12px; margin-top:14px; }
+    .color-input { position:relative; width:42px; height:42px; border:1px solid #ffffff30; border-radius:12px; overflow:hidden; flex-shrink:0; background:var(--glow); }
+    input[type="color"] { position:absolute; inset:-6px; width:54px; height:54px; padding:0; border:0; cursor:pointer; }
+    .color-copy { flex:1; }
+    .color-copy label { font-size:12px; }
+    .color-copy small { display:block; margin-top:4px; color:var(--muted); font-size:10px; }
+    #hexValue { font:12px ui-monospace,monospace; color:var(--muted); }
+    .status-bar { margin-top:18px; padding:14px 18px; border:1px solid var(--line); border-radius:12px; display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--muted); font-size:11px; min-height:47px; }
+    #message { line-height:1.6; }
+    #retry { border:0; background:transparent; color:var(--accent); padding:6px; white-space:nowrap; }
+    footer { display:flex; justify-content:space-between; gap:12px; margin-top:26px; font-size:10px; letter-spacing:1px; color:var(--muted); }
+    @media(max-width:700px) { .shell { padding:22px 18px; } header { padding-bottom:22px; } .intro { margin:26px 0 22px; } h1 { font-size:26px; } .edition { display:none; } .layout { grid-template-columns:1fr; gap:16px; } .preview { min-height:320px; } .stage { min-height:150px; } .ore-hero { width:130px; height:130px; } .preview-top { padding:18px 20px; } .preview-bottom { padding:12px 20px 20px; } .preview-bottom h2 { font-size:21px; } .channels { margin-top:16px; padding-top:14px; } .controls { padding:22px 20px; } .brand strong { font-size:12px; } .connection { font-size:11px; padding:8px 10px; } }
+    @media(prefers-reduced-motion:reduce) { *,*::before { transition:none !important; } }
   </style>
 </head>
 <body>
-  <h1>Minecraft Ore Lamp · RootMaker RGBW</h1>
-
-  <div class="ores">
-    <div class="ore-card" onclick="setPreset('diamond')">
-      <img src="/diamond.png" alt="Diamond Ore">
-      <div class="ore-name">Diamond Ore</div>
-    </div>
-    <div class="ore-card" onclick="setPreset('redstone')">
-      <img src="/redstone.png" alt="Redstone Ore">
-      <div class="ore-name">Redstone Ore</div>
-    </div>
-    <div class="ore-card" onclick="setPreset('iron')">
-      <img src="/iron.png" alt="Iron Ore">
-      <div class="ore-name">Iron Ore</div>
-    </div>
-    <div class="ore-card" onclick="setPreset('gold')">
-      <img src="/gold.png" alt="Gold Ore">
-      <div class="ore-name">Gold Ore</div>
-    </div>
+  <div class="shell">
+    <header>
+      <div class="brand"><span class="logo" aria-hidden="true">◈</span><div><strong>MOUNTAIN LIGHT</strong><small>矿石灯 · 控制台</small></div></div>
+      <button id="connection" class="connection" data-state="pending" title="重新同步设备状态"><span class="dot"></span><span id="connectionText">正在连接</span></button>
+    </header>
+    <div class="intro"><div><p class="eyebrow">A LITTLE LIGHT, A LITTLE WORLD</p><h1>把方块世界，点亮。</h1><p>选一块喜欢的矿石，让光成为房间的氛围。</p></div><span class="edition">01 / ORE COLLECTION</span></div>
+    <main class="layout">
+      <section class="preview" id="preview" aria-label="灯光预览">
+        <div class="preview-top"><span class="label">灯光预览</span><span class="chip" id="previewTag">等待同步</span></div>
+        <div class="stage"><div class="halo"></div><img id="hero" class="ore-hero" src="/diamond.png" alt="钻石矿石"></div>
+        <div class="preview-bottom"><h2 id="oreName">钻石矿石</h2><p id="oreDescription">清澈的青蓝，来自地下的微光。</p><div class="channels"><span>R <b id="rValue">—</b></span><span>G <b id="gValue">—</b></span><span>B <b id="bValue">—</b></span><span>W <b id="wRawValue">—</b></span></div></div>
+      </section>
+      <section class="controls" aria-label="灯光控制">
+        <fieldset id="controls" disabled>
+          <div class="section-title"><div><h2>灯光控制</h2><p id="powerText">正在读取设备状态</p></div><button class="power" id="power" type="button" role="switch" aria-label="灯光电源" aria-checked="true"><span></span></button></div>
+          <div class="divider"></div>
+          <h3>矿石预设</h3>
+          <div class="presets">
+            <button class="preset" data-preset="diamond" aria-pressed="false"><img src="/diamond.png" alt=""><span>钻石</span></button>
+            <button class="preset" data-preset="redstone" aria-pressed="false"><img src="/redstone.png" alt=""><span>红石</span></button>
+            <button class="preset" data-preset="iron" aria-pressed="false"><img src="/iron.png" alt=""><span>铁矿</span></button>
+            <button class="preset" data-preset="gold" aria-pressed="false"><img src="/gold.png" alt=""><span>金矿</span></button>
+          </div>
+          <div class="slider-label"><label for="brightness">整体亮度</label><output id="brightnessValue" for="brightness">100%</output></div>
+          <input id="brightness" type="range" min="0" max="100" value="100">
+          <div class="divider"></div>
+          <h3>自定义光色</h3>
+          <div class="color-row"><div class="color-input"><input id="colorPicker" type="color" value="#00ffff" aria-label="选择 RGB 光色"></div><div class="color-copy"><label for="colorPicker">RGB 颜色</label><small>点击色块，调出你的专属光色</small></div><span id="hexValue">#00FFFF</span></div>
+          <div class="slider-label"><label for="wSlider">白光补光</label><output id="wValue" for="wSlider">0%</output></div>
+          <input id="wSlider" type="range" min="0" max="255" value="0">
+        </fieldset>
+      </section>
+    </main>
+    <div class="status-bar"><span id="message" role="status" aria-live="polite">正在读取灯光状态…</span><button id="retry" hidden>重试</button></div>
+    <footer><span>ROOTMAKER / 像素灵感，日常微光</span><span>本地连接 · 无需云端</span></footer>
   </div>
-
-  <div class="picker-box">
-    <div class="picker-title">
-      🎨 RGB Color (Hue Ring)
-    </div>
-    <input id="colorPicker" type="color" value="#00ffff">
-
-    <div class="w-row">
-      <div class="w-label">White (W):</div>
-      <input id="wSlider" type="range" min="0" max="255" value="0">
-      <div class="w-value" id="wValue">0</div>
-    </div>
-  </div>
-
-  <div class="footer">
-    Click an ore to apply a preset RGBW color (in-game style).<br>
-    Use the color picker and W slider to fine-tune your custom RGBW value.
-  </div>
-
   <script>
-    const picker = document.getElementById('colorPicker');
-    const wSlider = document.getElementById('wSlider');
-    const wValue = document.getElementById('wValue');
-
-    // Preset ore colors: #rrggbbww
-    const PRESET_COLORS = {
-      diamond:  "#00ffff00", // cyan light, W=0
-      redstone: "#ff000000", // red light,  W=0
-      iron:     "#000000ff", // only W channel
-      gold:     "#ff880000", // yellow from RGB
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const presets = {
+      diamond: {color:[0,255,255,0],name:'钻石矿石',description:'清澈的青蓝，来自地下的微光。'},
+      redstone: {color:[255,0,0,0],name:'红石矿石',description:'炽热的红，把冒险的能量带回家。'},
+      iron: {color:[0,0,0,255],name:'铁矿石',description:'简单的白光，陪伴每一个专注时刻。'},
+      gold: {color:[255,136,0,0],name:'金矿石',description:'温暖的金色，让夜晚慢下来。'}
     };
-
-    function updateWLabel(val) {
-      wValue.textContent = String(val);
+    let state = {r:0,g:255,b:255,w:0,brightness:100,power:true};
+    let ready = false, busy = false, pending = false, failed = false, timer;
+    const hex = n => n.toString(16).padStart(2,'0');
+    function render() {
+      const rgb = '#' + hex(state.r) + hex(state.g) + hex(state.b);
+      const key = Object.keys(presets).find(k => presets[k].color.every((v,i) => v === [state.r,state.g,state.b,state.w][i]));
+      const preset = presets[key];
+      $('colorPicker').value = rgb;
+      $('hexValue').textContent = rgb.toUpperCase();
+      $('brightness').value = state.brightness;
+      $('brightnessValue').value = state.brightness + '%';
+      $('wSlider').value = state.w;
+      $('wValue').value = Math.round(state.w / 255 * 100) + '%';
+      $('brightness').style.setProperty('--fill',state.brightness + '%');
+      $('wSlider').style.setProperty('--fill',state.w / 255 * 100 + '%');
+      ['r','g','b','w'].forEach(k => $(k === 'w' ? 'wRawValue' : k+'Value').textContent = state[k]);
+      $('power').setAttribute('aria-checked',String(state.power));
+      $('powerText').textContent = state.power ? '已开启 · 随心调节你的光' : '已关闭 · 保留当前光色';
+      $('preview').classList.toggle('off',!state.power || state.brightness === 0);
+      $('previewTag').textContent = state.power ? state.brightness + '% BRIGHTNESS' : 'LIGHT OFF';
+      $('oreName').textContent = preset ? preset.name : '专属光色';
+      $('oreDescription').textContent = preset ? preset.description : '一点想象，调出属于你的方块世界。';
+      $('hero').src = '/' + (key || 'diamond') + '.png';
+      $('hero').alt = preset ? preset.name : '自定义光色的矿石示意';
+      document.documentElement.style.setProperty('--glow',`rgb(${Math.min(255,state.r+state.w)},${Math.min(255,state.g+state.w)},${Math.min(255,state.b+state.w)})`);
+      document.querySelectorAll('[data-preset]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.preset === key)));
     }
-
-    // Convert hex "#rrggbb" + w to /api/color?r=&g=&b=&w=
-    function sendColorHex(rgbHex, w) {
-      if (!rgbHex || rgbHex[0] !== '#' || rgbHex.length !== 7) return;
-      const r = parseInt(rgbHex.slice(1, 3), 16);
-      const g = parseInt(rgbHex.slice(3, 5), 16);
-      const b = parseInt(rgbHex.slice(5, 7), 16);
-      const wVal = (typeof w === 'number') ? w : parseInt(wSlider.value, 10) || 0;
-      const url = `/api/color?r=${r}&g=${g}&b=${b}&w=${wVal}`;
-      fetch(url).catch(err => console.error('setColor error', err));
+    function status(kind, message) {
+      $('connection').dataset.state = kind;
+      $('connectionText').textContent = kind === 'online' ? '设备已连接' : kind === 'error' ? '连接异常' : '正在同步';
+      $('message').textContent = message;
+      $('retry').hidden = kind !== 'error';
     }
-
-    // Parse #rrggbbww -> { rgb: "#rrggbb", w: 0-255 }
-    function splitHex8(hex8) {
-      if (!hex8) return null;
-      let h = hex8.trim();
-      if (h[0] === '#') h = h.slice(1);
-      if (h.length !== 8) return null;
-      const rgb = "#" + h.slice(0, 6);
-      const w = parseInt(h.slice(6, 8), 16);
-      return { rgb, w };
+    async function request(url) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(),4000);
+      try {
+        const response = await fetch(url,{cache:'no-store',signal:controller.signal});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        if (!['r','g','b','w'].every(k => Number.isInteger(data[k]) && data[k]>=0 && data[k]<=255) ||
+            !Number.isInteger(data.brightness) || data.brightness<0 || data.brightness>100 || typeof data.power !== 'boolean') throw new Error('Invalid state');
+        return data;
+      } finally { clearTimeout(timeout); }
     }
-
-    // Click preset ore: update both color picker & W slider, then send RGBW
-    function setPreset(name) {
-      const preset = PRESET_COLORS[name];
-      if (!preset) return;
-      const parts = splitHex8(preset);
-      if (!parts) return;
-
-      picker.value = parts.rgb;
-      wSlider.value = parts.w;
-      updateWLabel(parts.w);
-      sendColorHex(parts.rgb, parts.w);
+    function changed() {
+      render(); pending = true; failed = false;
+      status('pending','正在应用灯光…');
+      clearTimeout(timer); timer = setTimeout(flush,100);
     }
-
-    // Color picker -> RGB changed, keep W from slider
-    picker.addEventListener('input', () => {
-      sendColorHex(picker.value);
+    async function flush() {
+      if (busy || !pending) return;
+      busy = true; pending = false;
+      const sent = {...state};
+      try {
+        const query = new URLSearchParams({...sent,power:sent.power ? 1 : 0});
+        const result = await request('/api/color?' + query);
+        if (!pending) { state = result; render(); status('online','灯光已同步 · 调节会实时应用到矿石灯'); }
+        failed = false;
+      } catch (error) {
+        failed = true;
+        status('error','未能确认灯光状态，请检查连接后重试。');
+      } finally {
+        busy = false;
+        if (pending && !failed) flush();
+      }
+    }
+    async function sync() {
+      if (busy || pending || failed && ready) return;
+      busy = true;
+      try {
+        const result = await request('/api/state');
+        if (!pending) { state = result; render(); }
+        ready = true; failed = false; $('controls').disabled = false;
+        if (!pending) status('online','灯光已同步 · 调节会实时应用到矿石灯');
+      } catch (error) {
+        status('error','无法连接矿石灯，请检查 Wi-Fi 后重试。');
+      } finally { busy = false; if (pending) flush(); }
+    }
+    document.querySelectorAll('[data-preset]').forEach(button => button.addEventListener('click',() => {
+      [state.r,state.g,state.b,state.w] = presets[button.dataset.preset].color;
+      state.power = true; changed();
+    }));
+    $('colorPicker').addEventListener('input',event => {
+      const value = event.target.value;
+      [state.r,state.g,state.b] = [1,3,5].map(i => parseInt(value.slice(i,i+2),16)); changed();
     });
-
-    // W slider -> White changed, keep RGB from picker
-    wSlider.addEventListener('input', () => {
-      const w = parseInt(wSlider.value, 10) || 0;
-      updateWLabel(w);
-      sendColorHex(picker.value, w);
-    });
-
-    // Initial sync on load (diamond default)
-    window.addEventListener('load', () => {
-      updateWLabel(wSlider.value);
-      // optional: force initial sync to device
-      sendColorHex(picker.value, parseInt(wSlider.value, 10) || 0);
-    });
+    $('brightness').addEventListener('input',event => { state.brightness = Number(event.target.value); changed(); });
+    $('wSlider').addEventListener('input',event => { state.w = Number(event.target.value); changed(); });
+    $('power').addEventListener('click',() => { state.power = !state.power; changed(); });
+    function retry() { if (failed && ready) { failed = false; pending = true; flush(); } else sync(); }
+    $('retry').addEventListener('click',retry);
+    $('connection').addEventListener('click',retry);
+    document.addEventListener('visibilitychange',() => { if (!document.hidden) sync(); });
+    setInterval(() => { if (!document.hidden) sync(); },15000);
+    sync();
   </script>
 </body>
 </html>

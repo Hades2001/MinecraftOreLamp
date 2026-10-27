@@ -71,8 +71,8 @@ def build_status_request_frame(seq: int = 1) -> bytes:
     payload = json_str.encode("utf-8")
 
     length = len(payload)
-    if length > 0xFFFF:
-        raise ValueError("Payload too long")
+    if length > 1024:
+        raise ValueError("Payload exceeds device limit of 1024 bytes")
 
     length_le = bytes([length & 0xFF, (length >> 8) & 0xFF])
 
@@ -137,8 +137,8 @@ def build_config_update_frame(
     payload = json_str.encode("utf-8")
 
     length = len(payload)
-    if length > 0xFFFF:
-        raise ValueError("Payload too long")
+    if length > 1024:
+        raise ValueError("Payload exceeds device limit of 1024 bytes")
 
     length_le = bytes([length & 0xFF, (length >> 8) & 0xFF])
 
@@ -278,13 +278,16 @@ def main():
         print(f"[ERROR] open serial failed: {e}")
         sys.exit(1)
 
+    ser.dtr = False
+    ser.rts = False
+
     print(f"[INFO] Opened serial port {args.port} @ {args.baud}bps")
 
     seq = args.seq
 
     # -------- 可选：启动时下发 config_update --------
     if args.set_config:
-        if not args.wifi_ssid or not args.wifi_pass:
+        if not args.wifi_ssid or args.wifi_pass is None:
             print("[ERROR] --set-config 需要同时指定 --wifi-ssid 和 --wifi-pass")
             ser.close()
             sys.exit(1)
@@ -297,8 +300,7 @@ def main():
             slot2=args.slot2,
             slot3=args.slot3,
         )
-        print("[INFO] Send config_update frame (hex):",
-              " ".join(f"{b:02X}" for b in cfg_frame))
+        print(f"[INFO] Sending config_update ({len(cfg_frame)} bytes; credentials omitted)")
         ser.write(cfg_frame)
         ser.flush()
         seq += 1

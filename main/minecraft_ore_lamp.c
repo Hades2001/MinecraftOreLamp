@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/rmt_tx.h"
@@ -22,9 +23,6 @@
 
 #define EXAMPLE_LED_NUMBERS         8
 
-#define EXAMPLE_FRAME_DURATION_MS   20
-#define EXAMPLE_ANGLE_INC_FRAME     0.02
-#define EXAMPLE_ANGLE_INC_LED       0.3
 
 extern const uint8_t index_html_start[] asm("_binary_index_html_start");
 extern const uint8_t index_html_end[]   asm("_binary_index_html_end");
@@ -38,7 +36,15 @@ extern const uint8_t iron_png_end[]        asm("_binary_iron_png_end");
 extern const uint8_t gold_png_start[]      asm("_binary_gold_png_start");
 extern const uint8_t gold_png_end[]        asm("_binary_gold_png_end");
 
-static const char *TAG = "example";
+static const char *TAG = "ore_lamp";
+
+// HTTP handlers run on one server task; initialize before starting that task.
+typedef struct {
+    uint8_t r, g, b, w;
+    uint8_t brightness;
+    bool power;
+} lamp_state_t;
+static lamp_state_t lamp = {0, 255, 255, 0, 100, true};
 
 static uint8_t led_strip_pixels[EXAMPLE_LED_NUMBERS * 4];
 
@@ -56,12 +62,12 @@ static const rmt_symbol_word_t ws2812_one = {
     .duration1 = 0.3 * RMT_LED_STRIP_RESOLUTION_HZ / 1000000, // T1L=0.3us
 };
 
-//reset defaults to 50uS
+// RGBW strips require a low reset/latch interval (80 us).
 static const rmt_symbol_word_t ws2812_reset = {
-    .level0 = 1,
-    .duration0 = RMT_LED_STRIP_RESOLUTION_HZ / 1000000 * 50 / 2,
+    .level0 = 0,
+    .duration0 = RMT_LED_STRIP_RESOLUTION_HZ / 1000000 * 80 / 2,
     .level1 = 0,
-    .duration1 = RMT_LED_STRIP_RESOLUTION_HZ / 1000000 * 50 / 2,
+    .duration1 = RMT_LED_STRIP_RESOLUTION_HZ / 1000000 * 80 / 2,
 };
 
 static size_t encoder_callback(const void *data, size_t data_size,
@@ -101,29 +107,30 @@ static size_t encoder_callback(const void *data, size_t data_size,
     }
 }
 
-//static led_strip_handle_t g_strip = NULL;
+static rmt_channel_handle_t led_chan = NULL;
+static rmt_encoder_handle_t simple_encoder = NULL;
+static rmt_transmit_config_t tx_config;
 
-rmt_channel_handle_t led_chan = NULL;
-rmt_encoder_handle_t simple_encoder = NULL;
-rmt_transmit_config_t tx_config;
-
-static void ore_set_rgb(uint8_t r, uint8_t g, uint8_t b, uint8_t w)
+static esp_err_t ore_set_rgb(uint8_t r, uint8_t g, uint8_t b, uint8_t w)
 {
-    //if (!g_strip) {
-    //    return;
-    //}
-    //led_strip_set_pixel(g_strip, 0, r, g, b);
-    //led_strip_refresh(g_strip);
-    ESP_LOGI(TAG, "Set RGBW: R=%u G=%u B=%u W=%u", r, g, b, w);
-        for (int led = 0; led < EXAMPLE_LED_NUMBERS; led++) {
-            led_strip_pixels[led * 4 + 0] = g;
-            led_strip_pixels[led * 4 + 1] = r;
-            led_strip_pixels[led * 4 + 2] = b;
-            led_strip_pixels[led * 4 + 3] = w;
-        }
-        // Flush RGB values to LEDs
-        ESP_ERROR_CHECK(rmt_transmit(led_chan, simple_encoder, led_strip_pixels, sizeof(led_strip_pixels), &tx_config));
-        ESP_ERROR_CHECK(rmt_tx_wait_all_done(led_chan, portMAX_DELAY));
+    for (int led = 0; led < EXAMPLE_LED_NUMBERS; led++) {
+        led_strip_pixels[led * 4 + 0] = g;
+        led_strip_pixels[led * 4 + 1] = r;
+        led_strip_pixels[led * 4 + 2] = b;
+        led_strip_pixels[led * 4 + 3] = w;
+    }
+    esp_err_t err = rmt_transmit(led_chan, simple_encoder, led_strip_pixels,
+                               sizeof(led_strip_pixels), &tx_config);
+    if (err != ESP_OK) return err;
+    // Keep the buffer alive and unchanged until the encoder has consumed it.
+    return rmt_tx_wait_all_done(led_chan, -1);
+}
+
+static esp_err_t lamp_apply(const lamp_state_t *next)
+{
+    unsigned scale = next->power ? next->brightness : 0;
+    return ore_set_rgb((next->r * scale + 50) / 100, (next->g * scale + 50) / 100,
+                       (next->b * scale + 50) / 100, (next->w * scale + 50) / 100);
 }
 
 static void led_strip_init(void)
@@ -150,21 +157,32 @@ static void led_strip_init(void)
     ESP_LOGI(TAG, "Enable RMT TX channel");
     ESP_ERROR_CHECK(rmt_enable(led_chan));
 
-    ESP_LOGI(TAG, "Start LED rainbow chase");
+    ESP_LOGI(TAG, "Initialize ore lamp");
     tx_config.loop_count = 0;
 
     // 默认上电显示钻石矿色 #00ffff
-    ore_set_rgb(0x00, 0xff, 0xff, 0x00);
+    ESP_ERROR_CHECK(lamp_apply(&lamp));
 }
 
+#if MAKERHUB_WIFI_ENABLED
 /* ==== HTTP 处理函数 ==== */
+static void note_web_activity(httpd_req_t *req)
+{
+    struct sockaddr_in peer;
+    socklen_t length = sizeof(peer);
+    if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&peer, &length) == 0 &&
+        peer.sin_family == AF_INET) {
+        makerhub_wifi_note_activity(peer.sin_addr.s_addr);
+    }
+}
+
 static esp_err_t root_get_handler(httpd_req_t *req)
 {
+    note_web_activity(req);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_send(req,
-                    (const char *)index_html_start,
-                    index_html_end - index_html_start);
-    return ESP_OK;
+    return httpd_resp_send(req, (const char *)index_html_start,
+                           index_html_end - index_html_start);
 }
 
 static esp_err_t png_send(httpd_req_t *req,
@@ -173,8 +191,7 @@ static esp_err_t png_send(httpd_req_t *req,
 {
     httpd_resp_set_type(req, "image/png");
     httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=3600");
-    httpd_resp_send(req, (const char *)start, end - start);
-    return ESP_OK;
+    return httpd_resp_send(req, (const char *)start, end - start);
 }
 
 static esp_err_t diamond_png_handler(httpd_req_t *req)
@@ -194,41 +211,65 @@ static esp_err_t gold_png_handler(httpd_req_t *req)
     return png_send(req, gold_png_start, gold_png_end);
 }
 
-/* 统一颜色接口：/api/color?r=..&g=..&b=..  */
-static esp_err_t color_get_handler(httpd_req_t *req)
+static esp_err_t state_get_handler(httpd_req_t *req)
 {
-    char query[64];
-    uint8_t r = 0, g = 0, b = 0, w = 0;
-    char buf[8];
-
-    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
-        if (httpd_query_key_value(query, "r", buf, sizeof(buf)) == ESP_OK) {
-            r = (uint8_t)atoi(buf);
-        }
-        if (httpd_query_key_value(query, "g", buf, sizeof(buf)) == ESP_OK) {
-            g = (uint8_t)atoi(buf);
-        }
-        if (httpd_query_key_value(query, "b", buf, sizeof(buf)) == ESP_OK) {
-            b = (uint8_t)atoi(buf);
-        }
-        if (httpd_query_key_value(query, "w", buf, sizeof(buf)) == ESP_OK) {
-            w = (uint8_t)atoi(buf);
-        }
-        ore_set_rgb(r, g, b, w);
-    } else {
-        ESP_LOGW(TAG, "No query string for /api/color");
-    }
-
-    httpd_resp_set_type(req, "text/plain");
-    httpd_resp_sendstr(req, "OK");
-    return ESP_OK;
+    char json[160];
+    snprintf(json, sizeof(json),
+             "{\"r\":%u,\"g\":%u,\"b\":%u,\"w\":%u,\"brightness\":%u,\"power\":%s}",
+             lamp.r, lamp.g, lamp.b, lamp.w, lamp.brightness, lamp.power ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, json);
 }
 
+static bool query_uint(const char *query, const char *key, unsigned max,
+                       bool required, uint8_t *value)
+{
+    char text[8];
+    esp_err_t err = httpd_query_key_value(query, key, text, sizeof(text));
+    if (err == ESP_ERR_NOT_FOUND && !required) return true;
+    if (err != ESP_OK || !text[0]) return false;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9') return false;
+    }
+    unsigned long number = strtoul(text, NULL, 10);
+    if (number > max) return false;
+    *value = (uint8_t)number;
+    return true;
+}
+
+// Existing RGBW URLs remain supported. Optional brightness=0..100, power=0|1.
+static esp_err_t color_get_handler(httpd_req_t *req)
+{
+    char query[128];
+    lamp_state_t next = lamp;
+    uint8_t power = lamp.power;
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        !query_uint(query, "r", 255, true, &next.r) ||
+        !query_uint(query, "g", 255, true, &next.g) ||
+        !query_uint(query, "b", 255, true, &next.b) ||
+        !query_uint(query, "w", 255, true, &next.w) ||
+        !query_uint(query, "brightness", 100, false, &next.brightness) ||
+        !query_uint(query, "power", 1, false, &power)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected r,g,b,w=0..255; brightness=0..100; power=0|1");
+    }
+    next.power = power != 0;
+    esp_err_t err = lamp_apply(&next);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LED update failed: %s", esp_err_to_name(err));
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "LED update failed");
+    }
+    lamp = next;
+    note_web_activity(req);
+    return state_get_handler(req);
+}
 
 /* ==== 启动 HTTP Server ==== */
 static httpd_handle_t start_webserver(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();   // 默认 80 端口
+    config.lru_purge_enable = true;
     httpd_handle_t server = NULL;
 
     if (httpd_start(&server, &config) == ESP_OK) {
@@ -238,7 +279,7 @@ static httpd_handle_t start_webserver(void)
             .handler  = root_get_handler,
             .user_ctx = NULL
         };
-        httpd_register_uri_handler(server, &root);
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &root));
 
         httpd_uri_t diamond_png = {
             .uri = "/diamond.png",
@@ -264,10 +305,10 @@ static httpd_handle_t start_webserver(void)
             .handler = gold_png_handler,
             .user_ctx = NULL
         };
-        httpd_register_uri_handler(server, &diamond_png);
-        httpd_register_uri_handler(server, &redstone_png);
-        httpd_register_uri_handler(server, &iron_png);
-        httpd_register_uri_handler(server, &gold_png);
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &diamond_png));
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &redstone_png));
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &iron_png));
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &gold_png));
 
         httpd_uri_t color_api = {
             .uri = "/api/color",
@@ -275,8 +316,12 @@ static httpd_handle_t start_webserver(void)
             .handler = color_get_handler,
             .user_ctx = NULL
         };
-        httpd_register_uri_handler(server, &color_api);
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &color_api));
 
+        httpd_uri_t state_api = {
+            .uri = "/api/state", .method = HTTP_GET, .handler = state_get_handler,
+        };
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &state_api));
         ESP_LOGI(TAG, "HTTP server started");
     } else {
         ESP_LOGE(TAG, "Error starting HTTP server!");
@@ -285,16 +330,24 @@ static httpd_handle_t start_webserver(void)
     return server;
 }
 
+
+#endif
+
 void app_main(void)
 {
     makerhub_init();
 
     led_strip_init();
 
-    if (wifi_wait_connected(10000))
-    {
-        start_webserver();
+#if MAKERHUB_WIFI_ENABLED
+    // Keep retrying: a router may become available long after boot.
+    while (!wifi_wait_connected(10000)) {
+        ESP_LOGI(TAG, "Waiting for network before starting HTTP server");
     }
+    while (!start_webserver()) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+#endif
     
     while(1){
         vTaskDelay(pdMS_TO_TICKS(1000));
