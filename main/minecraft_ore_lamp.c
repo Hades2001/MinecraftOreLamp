@@ -14,14 +14,17 @@
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "driver/rmt_tx.h"
+#include "esp_timer.h"
+#include "yoke_rgbw.h"
+#include "yoke_rad60.h"
 
 #include "makerhub.h"
 
-#define RMT_LED_STRIP_RESOLUTION_HZ 10000000 // 10MHz resolution, 1 tick = 0.1us (led strip needs a high resolution)
-#define RMT_LED_STRIP_GPIO_NUM      13
-
-#define EXAMPLE_LED_NUMBERS         8
+#define ORE_LED_COUNT 8
+// Actual module rate, verified with checksummed status/version responses.
+#ifndef ORE_RADAR_BAUD_RATE
+#define ORE_RADAR_BAUD_RATE 115200
+#endif
 
 
 extern const uint8_t index_html_start[] asm("_binary_index_html_start");
@@ -45,123 +48,58 @@ typedef struct {
     bool power;
 } lamp_state_t;
 static lamp_state_t lamp = {0, 255, 255, 0, 100, true};
-
-static uint8_t led_strip_pixels[EXAMPLE_LED_NUMBERS * 4];
-
-static const rmt_symbol_word_t ws2812_zero = {
-    .level0 = 1,
-    .duration0 = 0.3 * RMT_LED_STRIP_RESOLUTION_HZ / 1000000, // T0H=0.3us
-    .level1 = 0,
-    .duration1 = 0.9 * RMT_LED_STRIP_RESOLUTION_HZ / 1000000, // T0L=0.9us
-};
-
-static const rmt_symbol_word_t ws2812_one = {
-    .level0 = 1,
-    .duration0 = 0.9 * RMT_LED_STRIP_RESOLUTION_HZ / 1000000, // T1H=0.9us
-    .level1 = 0,
-    .duration1 = 0.3 * RMT_LED_STRIP_RESOLUTION_HZ / 1000000, // T1L=0.3us
-};
-
-// RGBW strips require a low reset/latch interval (80 us).
-static const rmt_symbol_word_t ws2812_reset = {
-    .level0 = 0,
-    .duration0 = RMT_LED_STRIP_RESOLUTION_HZ / 1000000 * 80 / 2,
-    .level1 = 0,
-    .duration1 = RMT_LED_STRIP_RESOLUTION_HZ / 1000000 * 80 / 2,
-};
-
-static size_t encoder_callback(const void *data, size_t data_size,
-                               size_t symbols_written, size_t symbols_free,
-                               rmt_symbol_word_t *symbols, bool *done, void *arg)
-{
-    // We need a minimum of 8 symbol spaces to encode a byte. We only
-    // need one to encode a reset, but it's simpler to simply demand that
-    // there are 8 symbol spaces free to write anything.
-    if (symbols_free < 8) {
-        return 0;
-    }
-
-    // We can calculate where in the data we are from the symbol pos.
-    // Alternatively, we could use some counter referenced by the arg
-    // parameter to keep track of this.
-    size_t data_pos = symbols_written / 8;
-    uint8_t *data_bytes = (uint8_t*)data;
-    if (data_pos < data_size) {
-        // Encode a byte
-        size_t symbol_pos = 0;
-        for (int bitmask = 0x80; bitmask != 0; bitmask >>= 1) {
-            if (data_bytes[data_pos]&bitmask) {
-                symbols[symbol_pos++] = ws2812_one;
-            } else {
-                symbols[symbol_pos++] = ws2812_zero;
-            }
-        }
-        // We're done; we should have written 8 symbols.
-        return symbol_pos;
-    } else {
-        //All bytes already are encoded.
-        //Encode the reset, and we're done.
-        symbols[0] = ws2812_reset;
-        *done = 1; //Indicate end of the transaction.
-        return 1; //we only wrote one symbol
-    }
-}
-
-static rmt_channel_handle_t led_chan = NULL;
-static rmt_encoder_handle_t simple_encoder = NULL;
-static rmt_transmit_config_t tx_config;
-
-static esp_err_t ore_set_rgb(uint8_t r, uint8_t g, uint8_t b, uint8_t w)
-{
-    for (int led = 0; led < EXAMPLE_LED_NUMBERS; led++) {
-        led_strip_pixels[led * 4 + 0] = g;
-        led_strip_pixels[led * 4 + 1] = r;
-        led_strip_pixels[led * 4 + 2] = b;
-        led_strip_pixels[led * 4 + 3] = w;
-    }
-    esp_err_t err = rmt_transmit(led_chan, simple_encoder, led_strip_pixels,
-                               sizeof(led_strip_pixels), &tx_config);
-    if (err != ESP_OK) return err;
-    // Keep the buffer alive and unchanged until the encoder has consumed it.
-    return rmt_tx_wait_all_done(led_chan, -1);
-}
+static yoke_rgbw_handle_t rgbw;
+static yoke_rad60_handle_t radar;
 
 static esp_err_t lamp_apply(const lamp_state_t *next)
 {
     unsigned scale = next->power ? next->brightness : 0;
-    return ore_set_rgb((next->r * scale + 50) / 100, (next->g * scale + 50) / 100,
+    return yoke_rgbw_set_all(rgbw, (next->r * scale + 50) / 100, (next->g * scale + 50) / 100,
                        (next->b * scale + 50) / 100, (next->w * scale + 50) / 100);
 }
 
 static void led_strip_init(void)
 {
-    ESP_LOGI(TAG, "Create RMT TX channel");
-    
-    rmt_tx_channel_config_t tx_chan_config = {
-        .clk_src = RMT_CLK_SRC_DEFAULT, // select source clock
-        .gpio_num = RMT_LED_STRIP_GPIO_NUM,
-        .mem_block_symbols = 64, // increase the block size can make the LED less flickering
-        .resolution_hz = RMT_LED_STRIP_RESOLUTION_HZ,
-        .trans_queue_depth = 4, // set the number of transactions that can be pending in the background
-    };
-    ESP_ERROR_CHECK(rmt_new_tx_channel(&tx_chan_config, &led_chan));
-
-    ESP_LOGI(TAG, "Create simple callback-based encoder");
-    
-    const rmt_simple_encoder_config_t simple_encoder_cfg = {
-        .callback = encoder_callback
-        //Note we don't set min_chunk_size here as the default of 64 is good enough.
-    };
-    ESP_ERROR_CHECK(rmt_new_simple_encoder(&simple_encoder_cfg, &simple_encoder));
-
-    ESP_LOGI(TAG, "Enable RMT TX channel");
-    ESP_ERROR_CHECK(rmt_enable(led_chan));
-
-    ESP_LOGI(TAG, "Initialize ore lamp");
-    tx_config.loop_count = 0;
-
-    // 默认上电显示钻石矿色 #00ffff
+    rgbw = yoke_rgbw_init(rootmaker_rs_port3, ORE_LED_COUNT);
+    ESP_ERROR_CHECK(rgbw ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(lamp_apply(&lamp));
+    ESP_LOGI(TAG, "RGBW ready: RS-port3 GPIO%d, %d LEDs",
+             rootmaker_rs_port3.pins[0], ORE_LED_COUNT);
+}
+
+static void radar_monitor_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        yoke_rad60_radar_data_t data = {0};
+        esp_err_t err = yoke_rad60_get_radar_data(radar, &data);
+        ESP_LOGI(TAG, "RAD60 sample: uptime_ms=%lld result=%s comm_ok=%d detected=%d targets=%u valid=%d source=0x%02x frames=%lu age_ms=%lu",
+                 (long long)(esp_timer_get_time() / 1000), esp_err_to_name(err),
+                 data.is_comm_ok, data.is_detected, data.radar_info.obj_num, data.detection_valid, data.source,
+                 (unsigned long)data.detection_frames, (unsigned long)data.age_ms);
+        if (err == ESP_OK && data.is_detected) {
+            for (unsigned i = 0; i < data.radar_info.obj_num && i < YOKE_RAD60_MAX_TARGETS; ++i) {
+                const yoke_rad60_target_t *obj = &data.radar_info.obj[i];
+                ESP_LOGI(TAG, "RAD60 target: id=%u range_mm=%u angle_deg=%d confidence=%u/%u",
+                         obj->objid, obj->range_mm, obj->angle_val, data.range_confidence, data.angle_confidence);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+}
+
+static void radar_init(void)
+{
+    radar = yoke_rad60_init_with_baud(rootmaker_rs_port1, UART_NUM_1, ORE_RADAR_BAUD_RATE);
+    if (!radar) {
+        ESP_LOGE(TAG, "RAD60 initialization failed");
+        return;
+    }
+    ESP_LOGI(TAG, "RAD60 initialized: RS-port1 TX=GPIO%d RX=GPIO%d UART1 %d",
+             rootmaker_rs_port1.pins[0], rootmaker_rs_port1.pins[1], ORE_RADAR_BAUD_RATE);
+    if (xTaskCreate(radar_monitor_task, "radar_monitor", 3072, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Cannot create radar monitor task");
+    }
 }
 
 #if MAKERHUB_WIFI_ENABLED
@@ -220,6 +158,69 @@ static esp_err_t state_get_handler(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, json);
+}
+
+static esp_err_t radar_get_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    yoke_rad60_radar_data_t data = {0};
+    esp_err_t err = radar ? yoke_rad60_get_radar_data(radar, &data) : ESP_ERR_INVALID_STATE;
+    if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        return httpd_resp_sendstr(req, "{\"error\":\"radar unavailable\"}");
+    }
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    cJSON_AddNumberToObject(json, "uptime_ms", (double)(esp_timer_get_time() / 1000));
+    cJSON_AddNumberToObject(json, "baud_rate", ORE_RADAR_BAUD_RATE);
+    cJSON_AddBoolToObject(json, "comm_ok", data.is_comm_ok);
+    cJSON_AddBoolToObject(json, "detection_valid", data.detection_valid);
+    cJSON_AddBoolToObject(json, "detected", data.is_detected);
+    if (data.radar_enabled_valid) cJSON_AddBoolToObject(json, "radar_enabled", data.radar_enabled);
+    else cJSON_AddNullToObject(json, "radar_enabled");
+    cJSON_AddNumberToObject(json, "source", data.source);
+    cJSON_AddNumberToObject(json, "detection_flags", data.detection_flags);
+    cJSON_AddNumberToObject(json, "received_frames", data.received_frames);
+    cJSON_AddNumberToObject(json, "detection_frames", data.detection_frames);
+    cJSON_AddNumberToObject(json, "unsupported_frames", data.unsupported_frames);
+    cJSON_AddNumberToObject(json, "invalid_payloads", data.invalid_payloads);
+    if (data.detection_frames) cJSON_AddNumberToObject(json, "age_ms", data.age_ms);
+    else cJSON_AddNullToObject(json, "age_ms");
+    if (data.frame_index_valid) cJSON_AddNumberToObject(json, "frame_index", data.frame_index);
+    else cJSON_AddNullToObject(json, "frame_index");
+    if (data.confidence_valid) {
+        cJSON_AddNumberToObject(json, "range_confidence", data.range_confidence);
+        cJSON_AddNumberToObject(json, "angle_confidence", data.angle_confidence);
+    } else {
+        cJSON_AddNullToObject(json, "range_confidence");
+        cJSON_AddNullToObject(json, "angle_confidence");
+    }
+    unsigned count = data.detection_valid ? data.radar_info.obj_num : 0;
+    if (count > YOKE_RAD60_MAX_TARGETS) count = YOKE_RAD60_MAX_TARGETS;
+    cJSON_AddNumberToObject(json, "target_count", count);
+    cJSON *targets = cJSON_AddArrayToObject(json, "targets");
+    for (unsigned i = 0; targets && i < count; ++i) {
+        const yoke_rad60_target_t *obj = &data.radar_info.obj[i];
+        cJSON *target = cJSON_CreateObject();
+        if (!target) {
+            cJSON_Delete(json);
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+        }
+        cJSON_AddNumberToObject(target, "id", obj->objid);
+        cJSON_AddNumberToObject(target, "range_mm", obj->range_mm);
+        cJSON_AddNumberToObject(target, "range_cm", obj->range_mm / 10.0);
+        cJSON_AddNumberToObject(target, "angle_deg", obj->angle_val);
+        if (obj->velocity_valid) cJSON_AddNumberToObject(target, "velocity_cm_s", obj->velo_val);
+        else cJSON_AddNullToObject(target, "velocity_cm_s");
+        cJSON_AddItemToArray(targets, target);
+    }
+    char *body = targets ? cJSON_PrintUnformatted(json) : NULL;
+    cJSON_Delete(json);
+    if (!body) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    esp_err_t result = httpd_resp_sendstr(req, body);
+    cJSON_free(body);
+    return result;
 }
 
 static bool query_uint(const char *query, const char *key, unsigned max,
@@ -322,6 +323,10 @@ static httpd_handle_t start_webserver(void)
             .uri = "/api/state", .method = HTTP_GET, .handler = state_get_handler,
         };
         ESP_ERROR_CHECK(httpd_register_uri_handler(server, &state_api));
+        httpd_uri_t radar_api = {
+            .uri = "/api/radar", .method = HTTP_GET, .handler = radar_get_handler,
+        };
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server, &radar_api));
         ESP_LOGI(TAG, "HTTP server started");
     } else {
         ESP_LOGE(TAG, "Error starting HTTP server!");
@@ -338,6 +343,7 @@ void app_main(void)
     makerhub_init();
 
     led_strip_init();
+    radar_init();
 
 #if MAKERHUB_WIFI_ENABLED
     // Keep retrying: a router may become available long after boot.

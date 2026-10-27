@@ -1,0 +1,47 @@
+dependencies:
+  idf:
+    source:
+      type: idf
+    version: 5.3.2
+  ryzobeezero/rootmaker_utils:
+    component_hash: 58830ad6f8ded4fa9462dad154c2caac890a0d9e8b9cfe69133453f58e2390bd
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.3'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.0.0
+  ryzobeezero/yoke_rad60:
+    dependencies:
+    - name: idf
+      version: '>=5.3'
+    - name: ryzobeezero/rootmaker_utils
+      require: public
+      version: ^1.0.0
+    source:
+      path: /home/hades/ryzobee/MinecraftOreLamp/vendor/yoke_rad60
+      type: local
+    version: 1.0.0
+  ryzobeezero/yoke_rgbw:
+    component_hash: d4d491959f2d3ebf34037d6a43cff3699d9d21d6a0e8d0f15f89b78b2a2b2bdf
+    dependencies:
+    - name: idf
+      version: '>=5.3'
+    - name: ryzobeezero/rootmaker_utils
+      require: public
+      version: ^1.0.0
+    source:
+      git: https://github.com/Ryzobee/ryzobee-idf-components.git
+      path: components/yoke_rgbw
+      type: git
+    version: 89edbf36d2dccdae27748e4b3bae341f27b9b8c5
+direct_dependencies:
+- idf
+- ryzobeezero/rootmaker_utils
+- ryzobeezero/yoke_rad60
+- ryzobeezero/yoke_rgbw
+manifest_hash: 1e74067e71fbd212afd19acd76336d30c6d0ab880fd117658e7a62079010978d
+target: esp32s3
+version: 2.0.0

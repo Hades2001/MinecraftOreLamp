@@ -1,6 +1,18 @@
 # Minecraft Ore Lamp · Mountain Light
 
-ESP-IDF 矿石灯固件，内置中文 RGBW 控制网页。已在 ESP32-S3 上编译、烧录；当前硬件配置为 GPIO 13、8 颗 GRBW 顺序的 RGBW 灯珠。三通道 WS2812 灯带需要调整像素格式和驱动时序。
+ESP-IDF 矿石灯固件，内置中文 RGBW 控制网页。使用组件管理器接入 `yoke_rgbw` 和 `yoke_rad60`，目标为 ESP32-S3、IDF 5.3。
+
+| 模块 | 接口 | 信号 | 配置 |
+| --- | --- | --- | --- |
+| Yoke-RGBW | RS-port3 | DATA GPIO13 | 8 颗 GRBW 灯珠 |
+| Yoke-RAD60 | RS-port1 | MCU TX GPIO15、RX GPIO16 | UART1，115200、8N1（本机模块实测） |
+| PC 串口 | `/dev/ttyACM0` | MakerHub UART0 | 115200、8N1 |
+
+RGBW 输出由 `yoke_rgbw` 负责；亮度缩放与关灯保留颜色的行为不变。雷达独立采样，不自动改变灯光。
+
+本机 RAD60 的状态/版本查询仅在 115200 波特率下返回有效校验帧。应用通过 `yoke_rad60_init_with_baud` 按 `ORE_RADAR_BAUD_RATE`（默认 115200）初始化，不改写雷达内部配置。更换为出厂 921600 波特率模块时需调整该宏并重新编译。
+
+本地 `vendor/yoke_rad60` 按工程内 AT6010 HCI V1.0 PDF 扩展原组件：每 200 ms 查询 `0x30` 完整感应信息，解析毫米距离、有符号角度、置信度和帧索引；同时支持主动上报类型 0/3/5，兼容旧版 0x0A。只收到开关状态回复不再被当作有效检测数据。补丁来源与解析测试见 [本地驱动说明](vendor/yoke_rad60/README.md)。
 
 ## 网页控制
 
@@ -31,17 +43,21 @@ SoftAP 不扫描周围网络，也不启动 NTP。串口可以保存路由器配
 已使用 ESP-IDF 5.3.2 工具链验证，工程目标为 `esp32s3`：
 
 ```sh
-. /path/to/esp-idf/export.sh
+getidf5d3
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
 按 `Ctrl-]` 退出监视器。烧录不擦除已有 NVS 网络和自定义配置。
 
+非交互 shell 不加载别名时，可执行 `. /home/hades/esp_idf5d3/esp-idf/export.sh`。
+`main/idf_component.yml` 从 [组件仓库](https://github.com/Ryzobee/ryzobee-idf-components) 固定提交 `89edbf36d2dccdae27748e4b3bae341f27b9b8c5` 获取 RGBW 驱动；雷达使用基于同一提交的 `vendor/yoke_rad60` 本地协议扩展，通过组件管理器 `override_path` 加载。公共依赖锁定为注册表 `ryzobeezero/rootmaker_utils 1.0.0`。提交 `dependencies.lock` 及 `vendor/`，不提交自动下载的 `managed_components/`。首次构建需能访问 GitHub 和乐鑫组件注册表。
+
 ## HTTP 接口
 
 - `GET /api/state`：读取当前逻辑 RGBW、亮度和开关，不改变灯光。
 - `GET /api/color?r=0&g=255&b=255&w=0&brightness=100&power=1`：应用设置，成功后返回实际状态 JSON。
+- `GET /api/radar`：读取雷达通信、检测有效性、目标、距离（mm 和 cm）、角度（度）、置信度与帧计数。`0x30` 查询返回一个综合目标，分区上报最多三个目标。不改变灯光，也不计入 SoftAP 用户活动。
 
 `r/g/b/w` 必填，范围 0–255。`brightness`（0–100）和 `power`（0/1）可省略，保留原值。非整数、缺少必填参数或越界参数返回 HTTP 400，且不会改变灯光。驱动失败返回 HTTP 500。
 
@@ -50,6 +66,16 @@ idf.py -p /dev/ttyACM0 flash monitor
 ```
 
 状态中的 RGBW 是未乘亮度的颜色，关灯不会清空这些值。
+
+雷达主要字段示例（还包含接收/检测/不支持/非法负载计数）：
+
+```json
+{"uptime_ms":12000,"baud_rate":115200,"comm_ok":true,"detection_valid":true,"detected":true,"source":48,"age_ms":80,"frame_index":37785,"range_confidence":16,"angle_confidence":16,"target_count":1,"targets":[{"id":0,"range_mm":1584,"range_cm":158.4,"angle_deg":-34,"velocity_cm_s":null}]}
+```
+
+连续 2 秒没有有效通信时 `comm_ok=false`；检测数据超过 1500 ms 未更新、通信断开或雷达明确关闭时 `detection_valid=false`，目标列表清空，不能当作有效的“无人”测量。初始化或快照读取失败返回 HTTP 503。快照为组件缓存，`detection_frames` 与传感器 `frame_index` 可用于验证更新。
+
+`source=48` 为 `0x30` 查询结果，0/3/5 为文档上报，10 为旧格式。PDF 将速度列为保留字段，因此 HCI 结果的 `velocity_cm_s=null`，不伪造为有效零速度。HCI 的 `id` 为结果序号，不是跟踪 ID。距离置信度小于 12 或角度置信度小于 8 时，对应值可能不准确；未做外部仪器标定。串口每 2 秒记录快照，真机测试检查检测帧与帧索引持续更新。
 
 ## MakerHub 串口协议
 
@@ -93,6 +119,10 @@ python tests/build_variants.py
 # 连接设备网络后的真机 HTTP 测试，结束时恢复灯光。
 python tests/http_test.py --url http://DEVICE_IP
 
+# 重启并采集启动/雷达日志；要求观察到目标（雷达前需有可检测物体）。
+python tests/hardware_smoke.py --port /dev/ttyACM0 --require-target
+python tests/radar_test.py --url http://DEVICE_IP --seconds 30 --require-target
+
 # 浏览器测试使用模拟设备 API，验证网页逻辑和响应式布局。
 python -m pip install playwright
 python -m playwright install chromium
@@ -100,3 +130,13 @@ python tests/web_ui_test.py
 ```
 
 浏览器测试支持 `CHROMIUM_PATH` 指定已有浏览器，截图输出到 `/tmp/ore-desktop.png` 与 `/tmp/ore-mobile.png`。真机 HTTP 验证需要运行环境能访问设备所在网络。
+串口测试须依次执行，运行前退出 `idf.py monitor`。HTTP 测试涵盖四种预设、独立 R/G/B/W、亮度 0/1/50/100%、开关与非法参数，结束时恢复原灯光；驱动返回成功不能替代对实际发光的观察。
+
+无雷达通信时，可构建独立诊断版本。该版本先发送 RGBW 测试色、检查像素边界，再在 GPIO15/16、921600 波特率下发送 5 次只读雷达状态查询并统计 5 秒原始接收字节；之后断开 MCU TX 输出，在两个信号脚上依次按 921600/115200/256000/230400/460800/9600 波特率各监听 1 秒，记录接收量和结束时的逻辑电平。随后按上述速率使用原 TX15/RX16 方向查询状态与版本，检查是否存在非默认速率的静默模块。之后还会以 115200 发送 20 次 `0x30` 查询并记录原始回复。最后释放资源，进入正常应用。不会发送模块配置命令或修改 NVS。正常构建不包含此组件。
+
+```sh
+idf.py -B build/diagnostics -D EXTRA_COMPONENT_DIRS="$PWD/tests/diagnostic_component" build
+idf.py -B build/diagnostics -p /dev/ttyACM0 flash monitor
+# 测完退出 monitor，恢复正常版本，避免每次上电执行测试色：
+idf.py -p /dev/ttyACM0 flash
+```

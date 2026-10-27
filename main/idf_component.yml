@@ -1,0 +1,11 @@
+dependencies:
+  idf: ">=5.3,<5.4"
+  ryzobeezero/rootmaker_utils:
+    version: "==1.0.0"
+  ryzobeezero/yoke_rad60:
+    version: "==1.0.0"
+    override_path: ../vendor/yoke_rad60
+  ryzobeezero/yoke_rgbw:
+    git: https://github.com/Ryzobee/ryzobee-idf-components.git
+    path: components/yoke_rgbw
+    version: 89edbf36d2dccdae27748e4b3bae341f27b9b8c5

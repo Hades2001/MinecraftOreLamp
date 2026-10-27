@@ -38,6 +38,14 @@ def main():
             desired = dict(zip(('r','g','b','w'),color),brightness=37,power=True)
             assert set_state(desired) == desired
             assert state() == desired
+        # Exercise each physical channel independently and brightness boundaries.
+        for color in [(255,0,0,0),(0,255,0,0),(0,0,255,0),(0,0,0,255)]:
+            for brightness in (0,1,50,100):
+                desired = dict(zip(('r','g','b','w'),color),brightness=brightness,power=True)
+                assert set_state(desired) == desired
+                assert state() == desired
+        desired = dict(desired, brightness=37)
+        assert set_state(desired) == desired
         off = dict(desired,power=False)
         assert set_state(off) == off
         assert state() == off
@@ -60,7 +68,7 @@ def main():
         # Legacy RGBW requests retain brightness and power.
         result = set_state(dict(r=1,g=2,b=3,w=4))
         assert result == dict(r=1,g=2,b=3,w=4,brightness=37,power=True)
-        print('PASS: embedded HTML/images, read-only state, 4 presets, brightness/power, invalid inputs, legacy RGBW')
+        print('PASS: embedded HTML/images, read-only state, 4 presets, independent RGBW, brightness 0/1/50/100, power, invalid inputs, legacy RGBW')
     finally:
         assert set_state(original) == original
         print('Original light state restored')
