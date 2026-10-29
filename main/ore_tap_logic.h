@@ -4,6 +4,13 @@
 
 #define ORE_TAP_DEFAULT_SENSITIVITY 8
 #define ORE_TAP_MAX_SENSITIVITY 10
+#define ORE_TAP_DEFAULT_DEBOUNCE_MS 180
+#define ORE_TAP_MIN_DEBOUNCE_MS 50
+#define ORE_TAP_MAX_DEBOUNCE_MS 1000
+static inline bool ore_tap_valid_debounce(uint16_t ms)
+{
+    return ms>=ORE_TAP_MIN_DEBOUNCE_MS && ms<=ORE_TAP_MAX_DEBOUNCE_MS && ms%10==0;
+}
 /* Larger UI level means lower XYZ threshold (one unit = 62.5 mg at +/-2 g). */
 static inline uint8_t ore_tap_threshold(uint8_t sensitivity)
 {
@@ -21,10 +28,15 @@ static inline unsigned ore_next_color(lamp_state_t *s)
     s->r=colors[next][0];s->g=colors[next][1];s->b=colors[next][2];s->w=colors[next][3];
     return next;
 }
-/* TAP_IA + SINGLE_TAP, reject double taps; consume even suppressed latched events. */
-static inline bool ore_accept_tap(uint8_t source,int64_t now_ms,int64_t *next_ms)
+typedef struct {
+    int64_t settle_until_ms,last_ms;
+    bool has_last;
+} ore_tap_gate_t;
+/* Measure from the last accepted tap so changing the delay takes effect immediately. */
+static inline bool ore_accept_tap(uint8_t source,int64_t now_ms,uint16_t debounce_ms,ore_tap_gate_t *gate)
 {
-    if((source&0x70)!=0x60 || now_ms<*next_ms)return false;
-    *next_ms=now_ms+350;
+    if(!ore_tap_valid_debounce(debounce_ms) || (source&0x70)!=0x60 || now_ms<gate->settle_until_ms ||
+       (gate->has_last && now_ms-gate->last_ms<debounce_ms))return false;
+    gate->last_ms=now_ms;gate->has_last=true;
     return true;
 }

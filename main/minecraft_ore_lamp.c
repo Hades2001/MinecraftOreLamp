@@ -178,8 +178,8 @@ static esp_err_t tap_get_handler(httpd_req_t *req)
 {
     ore_tap_state_t t;ore_tap_get(&t);
     char json[512];
-    snprintf(json,sizeof(json),"{\"ready\":%s,\"address\":%u,\"who_am_i\":%u,\"polls\":%lu,\"events\":%lu,\"accepted\":%lu,\"errors\":%lu,\"last_source\":%u,\"x_mg\":%ld,\"y_mg\":%ld,\"z_mg\":%ld,\"sensitivity\":%u,\"applied_sensitivity\":%u,\"threshold_mg\":%.1f}",
-        t.ready?"true":"false",t.address,t.who_am_i,(unsigned long)t.polls,(unsigned long)t.events,(unsigned long)t.accepted,(unsigned long)t.errors,t.last_source,(long)t.x_mg,(long)t.y_mg,(long)t.z_mg,t.sensitivity,t.applied_sensitivity,ore_tap_threshold(t.sensitivity)*62.5);
+    snprintf(json,sizeof(json),"{\"ready\":%s,\"address\":%u,\"who_am_i\":%u,\"polls\":%lu,\"events\":%lu,\"accepted\":%lu,\"errors\":%lu,\"last_source\":%u,\"x_mg\":%ld,\"y_mg\":%ld,\"z_mg\":%ld,\"sensitivity\":%u,\"applied_sensitivity\":%u,\"threshold_mg\":%.1f,\"debounce_ms\":%u}",
+        t.ready?"true":"false",t.address,t.who_am_i,(unsigned long)t.polls,(unsigned long)t.events,(unsigned long)t.accepted,(unsigned long)t.errors,t.last_source,(long)t.x_mg,(long)t.y_mg,(long)t.z_mg,t.sensitivity,t.applied_sensitivity,ore_tap_threshold(t.sensitivity)*62.5,t.debounce_ms);
     httpd_resp_set_type(req,"application/json");httpd_resp_set_hdr(req,"Cache-Control","no-store");
     return httpd_resp_sendstr(req,json);
 }
@@ -196,14 +196,18 @@ static esp_err_t tap_config_handler(httpd_req_t *req)
     }
     body[n]=0;
     cJSON *j=memchr(body,0,n)?NULL:cJSON_ParseWithOpts(body,NULL,true);
-    const cJSON *item=j?cJSON_GetObjectItemCaseSensitive(j,"sensitivity"):NULL;
-    double value=cJSON_IsNumber(item)?item->valuedouble:0;
-    bool valid=cJSON_IsObject(j) && cJSON_GetArraySize(j)==1 && cJSON_IsNumber(item) &&
-        value>=1 && value<=ORE_TAP_MAX_SENSITIVITY && value==(int)value;
+    const cJSON *level=j?cJSON_GetObjectItemCaseSensitive(j,"sensitivity"):NULL;
+    const cJSON *delay=j?cJSON_GetObjectItemCaseSensitive(j,"debounce_ms"):NULL;
+    double sensitivity=cJSON_IsNumber(level)?level->valuedouble:0;
+    double debounce=cJSON_IsNumber(delay)?delay->valuedouble:0;
+    bool valid=cJSON_IsObject(j) && (level||delay) && cJSON_GetArraySize(j)==(!!level+!!delay) &&
+        (!level || (cJSON_IsNumber(level) && sensitivity>=1 && sensitivity<=ORE_TAP_MAX_SENSITIVITY && sensitivity==(int)sensitivity)) &&
+        (!delay || (cJSON_IsNumber(delay) && debounce>=ORE_TAP_MIN_DEBOUNCE_MS && debounce<=ORE_TAP_MAX_DEBOUNCE_MS &&
+                    debounce==(int)debounce && ore_tap_valid_debounce((uint16_t)debounce)));
     cJSON_Delete(j);
-    if(!valid)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Expected sensitivity integer 1..10");
-    if(ore_tap_set_sensitivity((uint8_t)value)!=ESP_OK)
-        return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Cannot save tap sensitivity");
+    if(!valid)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Expected sensitivity 1..10 and/or debounce_ms 50..1000 in steps of 10");
+    if(ore_tap_set_config((uint8_t)sensitivity,(uint16_t)debounce)!=ESP_OK)
+        return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Cannot save tap settings");
     note_web_activity(req);
     return tap_get_handler(req);
 }

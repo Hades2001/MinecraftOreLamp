@@ -20,7 +20,7 @@ static i2c_master_bus_handle_t bus;
 static i2c_master_dev_handle_t dev;
 static uint8_t address;
 static portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
-static ore_tap_state_t state={.sensitivity=ORE_TAP_DEFAULT_SENSITIVITY};
+static ore_tap_state_t state={.sensitivity=ORE_TAP_DEFAULT_SENSITIVITY,.debounce_ms=ORE_TAP_DEFAULT_DEBOUNCE_MS};
 static SemaphoreHandle_t config_mutex;
 static bool setting_saved;
 static void (*callback)(void);
@@ -95,7 +95,7 @@ static esp_err_t configure(uint8_t sensitivity)
 static void tap_task(void *arg)
 {
     (void)arg;bool online=false;unsigned failures=0,attempts=0;
-    int64_t next_ms=0;unsigned sample_tick=0;
+    ore_tap_gate_t gate={0};unsigned sample_tick=0;
     for(;;){
         ore_tap_state_t current;ore_tap_get(&current);
         if(current.sensitivity!=current.applied_sensitivity)online=false;
@@ -108,7 +108,7 @@ static void tap_task(void *arg)
                 if(attempts++%10==0)ESP_LOGW(TAG,"LIS2DW12 unavailable (%s), retrying",esp_err_to_name(err));
                 vTaskDelay(pdMS_TO_TICKS(2000));continue;
             }
-            online=true;failures=0;next_ms=esp_timer_get_time()/1000+500;
+            online=true;failures=0;gate=(ore_tap_gate_t){.settle_until_ms=esp_timer_get_time()/1000+500};
         }
         uint8_t source=0;int16_t raw[3]={0};
         esp_err_t err=read_reg(0x39,&source,1);
@@ -124,7 +124,7 @@ static void tap_task(void *arg)
             failures=0;state.polls++;
             if(sample){state.x_mg=(int32_t)raw[0]*1000/16384;state.y_mg=(int32_t)raw[1]*1000/16384;state.z_mg=(int32_t)raw[2]*1000/16384;}
             if(source&0x40){state.last_source=source;state.events++;}
-            accepted=ore_accept_tap(source,esp_timer_get_time()/1000,&next_ms);
+            accepted=ore_accept_tap(source,esp_timer_get_time()/1000,state.debounce_ms,&gate);
             if(accepted)state.accepted++;
         }else{
             state.errors++;
@@ -141,14 +141,25 @@ esp_err_t ore_tap_start(void (*on_tap)(void))
     if(task)return ESP_ERR_INVALID_STATE;
     if(!config_mutex)config_mutex=xSemaphoreCreateMutex();
     if(!config_mutex)return ESP_ERR_NO_MEM;
-    nvs_handle_t handle;uint8_t saved=0;
+    nvs_handle_t handle;uint32_t packed=0;
     esp_err_t err=nvs_open("ore_lamp",NVS_READONLY,&handle);
-    if(err==ESP_OK){err=nvs_get_u8(handle,"tap_sens",&saved);nvs_close(handle);}
-    if(err==ESP_OK && ore_tap_threshold(saved)){
-        state.sensitivity=saved;setting_saved=true;
-    }else if(err!=ESP_ERR_NVS_NOT_FOUND){
-        ESP_LOGW(TAG,"Invalid/unreadable saved sensitivity, using default %u",ORE_TAP_DEFAULT_SENSITIVITY);
+    if(err==ESP_OK){
+        err=nvs_get_u32(handle,"tap_cfg_v1",&packed);
+        if(err==ESP_OK){
+            unsigned level=packed>>16;uint16_t ms=packed&0xffff;
+            if(level>=1 && level<=ORE_TAP_MAX_SENSITIVITY && ore_tap_valid_debounce(ms)){
+                state.sensitivity=level;state.debounce_ms=ms;setting_saved=true;
+            }else err=ESP_ERR_INVALID_ARG;
+        }else if(err==ESP_ERR_NVS_NOT_FOUND){
+            // Upgrade older firmware without losing the user's saved sensitivity.
+            uint8_t legacy=0;err=nvs_get_u8(handle,"tap_sens",&legacy);
+            if(err==ESP_OK && ore_tap_threshold(legacy))state.sensitivity=legacy;
+            else if(err==ESP_OK)err=ESP_ERR_INVALID_ARG;
+        }
+        nvs_close(handle);
     }
+    if(err!=ESP_OK && err!=ESP_ERR_NVS_NOT_FOUND)
+        ESP_LOGW(TAG,"Invalid/unreadable saved tap settings, using defaults");
     callback=on_tap;
     return xTaskCreate(tap_task,"ore_tap",4096,NULL,3,&task)==pdPASS?ESP_OK:ESP_ERR_NO_MEM;
 }
@@ -156,24 +167,28 @@ void ore_tap_get(ore_tap_state_t *out)
 {
     portENTER_CRITICAL(&lock);*out=state;portEXIT_CRITICAL(&lock);
 }
-esp_err_t ore_tap_set_sensitivity(uint8_t sensitivity)
+esp_err_t ore_tap_set_config(uint8_t sensitivity,uint16_t debounce_ms)
 {
-    if(!ore_tap_threshold(sensitivity))return ESP_ERR_INVALID_ARG;
+    if((!sensitivity && !debounce_ms) || (sensitivity && !ore_tap_threshold(sensitivity)) ||
+       (debounce_ms && !ore_tap_valid_debounce(debounce_ms)))return ESP_ERR_INVALID_ARG;
     if(!config_mutex)return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(config_mutex,portMAX_DELAY);
     ore_tap_state_t current;ore_tap_get(&current);
     esp_err_t err=ESP_OK;
-    if(!setting_saved || current.sensitivity!=sensitivity){
+    if(!sensitivity)sensitivity=current.sensitivity;
+    if(!debounce_ms)debounce_ms=current.debounce_ms;
+    if(!setting_saved || current.sensitivity!=sensitivity || current.debounce_ms!=debounce_ms){
         nvs_handle_t handle;
         err=nvs_open("ore_lamp",NVS_READWRITE,&handle);
         if(err==ESP_OK){
-            err=nvs_set_u8(handle,"tap_sens",sensitivity);
+            // One NVS scalar keeps the pair consistent across interrupted writes.
+            err=nvs_set_u32(handle,"tap_cfg_v1",((uint32_t)sensitivity<<16)|debounce_ms);
             if(err==ESP_OK)err=nvs_commit(handle);
             nvs_close(handle);
         }
         if(err==ESP_OK){
             setting_saved=true;
-            portENTER_CRITICAL(&lock);state.sensitivity=sensitivity;portEXIT_CRITICAL(&lock);
+            portENTER_CRITICAL(&lock);state.sensitivity=sensitivity;state.debounce_ms=debounce_ms;portEXIT_CRITICAL(&lock);
         }
     }
     xSemaphoreGive(config_mutex);

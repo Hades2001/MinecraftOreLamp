@@ -13,7 +13,7 @@ async def main():
     writes = []
     errors = []
     fail = False
-    tap = dict(ready=True,sensitivity=8,applied_sensitivity=8)
+    tap = dict(ready=True,sensitivity=8,applied_sensitivity=8,debounce_ms=180)
     tap_writes=[]
     fail_tap=False
     apply_tap=True
@@ -34,7 +34,7 @@ async def main():
                             await request.fulfill(status=500,body='save failed');return
                         await asyncio.sleep(.15)
                         value=request.request.post_data_json['sensitivity']
-                        tap_writes.append(value);tap['sensitivity']=value
+                        tap_writes.append(value);tap.update(request.request.post_data_json)
                         if apply_tap:tap['applied_sensitivity']=value
                     await request.fulfill(content_type='application/json',body=json.dumps(tap));return
                 if url.path == '/api/color':
@@ -119,13 +119,33 @@ async def main():
         assert tap['sensitivity']==4
         apply_tap=False
         await page.locator('#tapSensitivity').fill('8')
-        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applying sensitivity…'")
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applying tap settings…'")
         tap['applied_sensitivity']=8
+        apply_tap=True
         await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
         before=len(tap_writes)
         await page.reload()
         await page.wait_for_function("!document.getElementById('tapControls').disabled")
         assert await page.locator('#tapSensitivity').input_value()=='8' and len(tap_writes)==before
+        assert await page.locator('#tapDebounce').input_value()=='180'
+        await page.locator('#tapDebounce').fill('50')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        assert tap['debounce_ms']==50 and tap['sensitivity']==8
+        await page.locator('#tapDebounce').fill('1000')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        assert tap['debounce_ms']==1000
+        await page.locator('#tapDebounce').fill('200')
+        await page.locator('#tapSensitivity').fill('7')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        assert tap['debounce_ms']==200 and tap['sensitivity']==7
+        fail_tap=True
+        await page.locator('#tapDebounce').fill('180')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent.includes('Could not confirm save')")
+        fail_tap=False
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        await page.reload()
+        await page.wait_for_function("!document.getElementById('tapControls').disabled")
+        assert await page.locator('#tapDebounce').input_value()=='180' and tap['sensitivity']==7
         # A physical tap updates the device independently of this browser.
         count = len(writes)
         state.update(r=0,g=0,b=0,w=255,brightness=37,power=False)

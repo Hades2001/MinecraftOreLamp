@@ -118,12 +118,15 @@
           <input id="wSlider" type="range" min="0" max="255" value="0">
         </fieldset>
         <div class="divider"></div>
-        <fieldset id="tapControls" disabled aria-label="Tap sensitivity">
+        <fieldset id="tapControls" disabled aria-label="Tap settings">
           <div class="slider-label"><label for="tapSensitivity">Tap sensitivity</label><output id="tapSensitivityValue" for="tapSensitivity">8 / 10</output></div>
           <input id="tapSensitivity" type="range" min="1" max="10" step="1" value="8">
-          <p class="tap-note">Slide right for higher sensitivity. Default: 8. Changes save automatically and persist after restart.</p>
+          <p class="tap-note">Slide right for higher sensitivity. Default: 8.</p>
+          <div class="slider-label"><label for="tapDebounce">Tap debounce</label><output id="tapDebounceValue" for="tapDebounce">180 ms</output></div>
+          <input id="tapDebounce" type="range" min="50" max="1000" step="10" value="180">
+          <p class="tap-note">Shorter delays allow faster taps. Longer delays filter repeated taps. Default: 180 ms. Both settings save automatically and persist after restart.</p>
         </fieldset>
-        <p id="tapMessage" class="tap-note" role="status" aria-live="polite">Reading sensitivity…</p>
+        <p id="tapMessage" class="tap-note" role="status" aria-live="polite">Reading tap settings…</p>
       </section>
     </main>
     <div class="status-bar"><span id="message" role="status" aria-live="polite">Reading light status…</span><button id="retry" hidden>Retry</button></div>
@@ -240,31 +243,34 @@
       const v=Number($('tapSensitivity').value);
       $('tapSensitivityValue').value=v+' / 10';
       $('tapSensitivity').style.setProperty('--fill',(v-1)/9*100+'%');
+      const ms=Number($('tapDebounce').value);
+      $('tapDebounceValue').value=ms+' ms';
+      $('tapDebounce').style.setProperty('--fill',(ms-50)/950*100+'%');
     }
     function tapRender(d) {
       tapLoaded=true;$('tapControls').disabled=false;
       if(!tapDirty) {
-        $('tapSensitivity').value=d.sensitivity;tapLabel();
-        $('tapMessage').textContent=!d.ready?'Waiting for the tap sensor. You can still save sensitivity.':
-          d.applied_sensitivity===d.sensitivity?'Applied and saved. Retained after restart.':'Applying sensitivity…';
+        $('tapSensitivity').value=d.sensitivity;$('tapDebounce').value=d.debounce_ms;tapLabel();
+        $('tapMessage').textContent=!d.ready?'Waiting for the tap sensor. You can still save tap settings.':
+          d.applied_sensitivity===d.sensitivity?'Applied and saved. Retained after restart.':'Applying tap settings…';
       }
     }
     async function tapRequest(write,value) {
       const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4000);
       try {
         const options={cache:'no-store',signal:controller.signal};
-        if(write)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sensitivity:value})});
+        if(write)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
         const response=await fetch(write?'/api/tap/config':'/api/tap',options);
         if(!response.ok)throw Error('HTTP '+response.status);
         const d=await response.json();
         if(!Number.isInteger(d.sensitivity)||d.sensitivity<1||d.sensitivity>10||
-           !Number.isInteger(d.applied_sensitivity)||d.applied_sensitivity<0||d.applied_sensitivity>10||typeof d.ready!=='boolean')throw Error('Invalid tap settings');
+           !Number.isInteger(d.applied_sensitivity)||d.applied_sensitivity<0||d.applied_sensitivity>10||typeof d.ready!=='boolean'||!Number.isInteger(d.debounce_ms)||d.debounce_ms<50||d.debounce_ms>1000||d.debounce_ms%10!==0)throw Error('Invalid tap settings');
         return d;
       } finally {clearTimeout(timeout);}
     }
     async function tapFlush() {
       if(tapBusy||!tapPending)return;
-      tapBusy=true;tapPending=false;const revision=tapRevision,value=Number($('tapSensitivity').value);let failed=false;
+      tapBusy=true;tapPending=false;const revision=tapRevision,value={sensitivity:Number($('tapSensitivity').value),debounce_ms:Number($('tapDebounce').value)};let failed=false;
       try {
         const d=await tapRequest(true,value);
         if(revision===tapRevision){tapDirty=false;tapRender(d);}
@@ -280,12 +286,12 @@
       if(tapPending){tapFlush();return;}
       tapBusy=true;const revision=tapRevision;
       try {const d=await tapRequest(false);if(revision===tapRevision)tapRender(d);}
-      catch(error){if(revision===tapRevision){$('tapMessage').textContent='Could not read sensitivity. Retrying…';if(!tapLoaded)$('tapControls').disabled=true;}}
+      catch(error){if(revision===tapRevision){$('tapMessage').textContent='Could not read tap settings. Retrying…';if(!tapLoaded)$('tapControls').disabled=true;}}
       finally {tapBusy=false;if(tapPending){clearTimeout(tapTimer);tapTimer=setTimeout(tapFlush,180);}}
     }
-    $('tapSensitivity').addEventListener('input',()=>{
+    for(const id of ['tapSensitivity','tapDebounce'])$(id).addEventListener('input',()=>{
       tapRevision++;tapDirty=true;tapPending=true;tapLabel();
-      $('tapMessage').textContent='Saving sensitivity…';
+      $('tapMessage').textContent='Saving tap settings…';
       clearTimeout(tapTimer);tapTimer=setTimeout(tapFlush,180);
     });
     setInterval(tapSync,1000);tapSync();

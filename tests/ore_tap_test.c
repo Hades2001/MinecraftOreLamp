@@ -21,16 +21,27 @@ int main(void)
         if(next==0)assert(s.r==0 && s.g==255 && s.b==255 && s.w==0);
     }
     s=(lamp_state_t){1,2,3,4,0,true};assert(ore_next_color(&s)==0 && s.brightness==0 && s.power);
-    int64_t next=500;
-    assert(!ore_accept_tap(0x61,499,&next)); // startup settling
-    assert(ore_accept_tap(0x61,500,&next));
-    assert(!ore_accept_tap(0x64,849,&next)); // one knock, multiple shocks
-    assert(ore_accept_tap(0x6a,850,&next)); // another axis and sign
-    for(unsigned src=0;src<256;src++){
-        next=0;assert(ore_accept_tap(src,0,&next)==((src&0x70)==0x60));
+    assert(ORE_TAP_DEFAULT_DEBOUNCE_MS==180);
+    assert(!ore_tap_valid_debounce(0) && !ore_tap_valid_debounce(49) && !ore_tap_valid_debounce(55) && !ore_tap_valid_debounce(1001));
+    for(unsigned ms=50;ms<=1000;ms+=10){
+        ore_tap_gate_t gate={.settle_until_ms=500};
+        assert(!ore_accept_tap(0x61,499,ms,&gate));
+        assert(ore_accept_tap(0x61,500,ms,&gate));
+        assert(!ore_accept_tap(0x64,500+ms-1,ms,&gate));
+        assert(ore_accept_tap(0x6a,500+ms,ms,&gate));
     }
-    next=0;int64_t now=(int64_t)UINT32_MAX+2000;
-    assert(ore_accept_tap(0x61,now,&next));assert(!ore_accept_tap(0x61,now+349,&next));
-    assert(ore_accept_tap(0x61,now+350,&next));
-    puts("PASS: ore cycle, custom color, power/brightness, single-tap qualification, settling, debounce, long uptime");
+    for(unsigned src=0;src<256;src++){
+        ore_tap_gate_t gate={0};assert(ore_accept_tap(src,0,180,&gate)==((src&0x70)==0x60));
+    }
+    ore_tap_gate_t gate={0};
+    assert(ore_accept_tap(0x61,500,350,&gate));
+    assert(!ore_accept_tap(0x61,700,350,&gate));
+    assert(ore_accept_tap(0x61,700,180,&gate)); // shortening applies during an active interval
+    assert(!ore_accept_tap(0x61,880,500,&gate)); // lengthening also takes immediate effect
+    assert(ore_accept_tap(0x61,1200,500,&gate));
+    assert(!ore_accept_tap(0x61,2000,0,&gate));
+    gate=(ore_tap_gate_t){0};int64_t now=(int64_t)UINT32_MAX+2000;
+    assert(ore_accept_tap(0x61,now,180,&gate));assert(!ore_accept_tap(0x61,now+179,180,&gate));
+    assert(ore_accept_tap(0x61,now+180,180,&gate));
+    puts("PASS: ore cycle, sensitivity, adjustable debounce boundaries, live interval changes, settling, source flags, long uptime");
 }
