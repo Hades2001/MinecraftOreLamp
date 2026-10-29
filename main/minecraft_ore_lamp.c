@@ -14,6 +14,9 @@
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "ore_tap.h"
+#include "ore_tap_logic.h"
 #include "esp_timer.h"
 #include "yoke_rgbw.h"
 #include "yoke_rad60.h"
@@ -41,12 +44,8 @@ extern const uint8_t gold_png_end[]        asm("_binary_gold_png_end");
 
 static const char *TAG = "ore_lamp";
 
-// HTTP handlers run on one server task; initialize before starting that task.
-typedef struct {
-    uint8_t r, g, b, w;
-    uint8_t brightness;
-    bool power;
-} lamp_state_t;
+// Serialize HTTP and physical tap updates, including the RGBW write.
+static SemaphoreHandle_t lamp_mutex;
 static lamp_state_t lamp = {0, 255, 255, 0, 100, true};
 static yoke_rgbw_handle_t rgbw;
 static yoke_rad60_handle_t radar;
@@ -56,6 +55,18 @@ static esp_err_t lamp_apply(const lamp_state_t *next)
     unsigned scale = next->power ? next->brightness : 0;
     return yoke_rgbw_set_all(rgbw, (next->r * scale + 50) / 100, (next->g * scale + 50) / 100,
                        (next->b * scale + 50) / 100, (next->w * scale + 50) / 100);
+}
+
+static void lamp_tapped(void)
+{
+    xSemaphoreTake(lamp_mutex,portMAX_DELAY);
+    lamp_state_t next=lamp;
+    unsigned preset=ore_next_color(&next);
+    esp_err_t err=lamp_apply(&next);
+    if(err==ESP_OK)lamp=next;
+    xSemaphoreGive(lamp_mutex);
+    if(err==ESP_OK)ESP_LOGI(TAG,"Tap changed ore: %s",((const char *[]){"diamond","redstone","iron","gold"})[preset]);
+    else ESP_LOGW(TAG,"Tap LED update failed: %s",esp_err_to_name(err));
 }
 
 static void led_strip_init(void)
@@ -151,13 +162,50 @@ static esp_err_t gold_png_handler(httpd_req_t *req)
 
 static esp_err_t state_get_handler(httpd_req_t *req)
 {
+    xSemaphoreTake(lamp_mutex,portMAX_DELAY);
+    lamp_state_t snapshot=lamp;
+    xSemaphoreGive(lamp_mutex);
     char json[160];
     snprintf(json, sizeof(json),
              "{\"r\":%u,\"g\":%u,\"b\":%u,\"w\":%u,\"brightness\":%u,\"power\":%s}",
-             lamp.r, lamp.g, lamp.b, lamp.w, lamp.brightness, lamp.power ? "true" : "false");
+             snapshot.r, snapshot.g, snapshot.b, snapshot.w, snapshot.brightness, snapshot.power ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_sendstr(req, json);
+}
+
+static esp_err_t tap_get_handler(httpd_req_t *req)
+{
+    ore_tap_state_t t;ore_tap_get(&t);
+    char json[512];
+    snprintf(json,sizeof(json),"{\"ready\":%s,\"address\":%u,\"who_am_i\":%u,\"polls\":%lu,\"events\":%lu,\"accepted\":%lu,\"errors\":%lu,\"last_source\":%u,\"x_mg\":%ld,\"y_mg\":%ld,\"z_mg\":%ld,\"sensitivity\":%u,\"applied_sensitivity\":%u,\"threshold_mg\":%.1f}",
+        t.ready?"true":"false",t.address,t.who_am_i,(unsigned long)t.polls,(unsigned long)t.events,(unsigned long)t.accepted,(unsigned long)t.errors,t.last_source,(long)t.x_mg,(long)t.y_mg,(long)t.z_mg,t.sensitivity,t.applied_sensitivity,ore_tap_threshold(t.sensitivity)*62.5);
+    httpd_resp_set_type(req,"application/json");httpd_resp_set_hdr(req,"Cache-Control","no-store");
+    return httpd_resp_sendstr(req,json);
+}
+
+static esp_err_t tap_config_handler(httpd_req_t *req)
+{
+    char body[64];size_t n=0;
+    if(!req->content_len || req->content_len>=sizeof(body))
+        return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Invalid tap config size");
+    while(n<req->content_len){
+        int r=httpd_req_recv(req,body+n,req->content_len-n);
+        if(r<=0)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Incomplete tap config");
+        n+=r;
+    }
+    body[n]=0;
+    cJSON *j=memchr(body,0,n)?NULL:cJSON_ParseWithOpts(body,NULL,true);
+    const cJSON *item=j?cJSON_GetObjectItemCaseSensitive(j,"sensitivity"):NULL;
+    double value=cJSON_IsNumber(item)?item->valuedouble:0;
+    bool valid=cJSON_IsObject(j) && cJSON_GetArraySize(j)==1 && cJSON_IsNumber(item) &&
+        value>=1 && value<=ORE_TAP_MAX_SENSITIVITY && value==(int)value;
+    cJSON_Delete(j);
+    if(!valid)return httpd_resp_send_err(req,HTTPD_400_BAD_REQUEST,"Expected sensitivity integer 1..10");
+    if(ore_tap_set_sensitivity((uint8_t)value)!=ESP_OK)
+        return httpd_resp_send_err(req,HTTPD_500_INTERNAL_SERVER_ERROR,"Cannot save tap sensitivity");
+    note_web_activity(req);
+    return tap_get_handler(req);
 }
 
 static esp_err_t radar_get_handler(httpd_req_t *req)
@@ -243,6 +291,7 @@ static bool query_uint(const char *query, const char *key, unsigned max,
 static esp_err_t color_get_handler(httpd_req_t *req)
 {
     char query[128];
+    xSemaphoreTake(lamp_mutex,portMAX_DELAY);
     lamp_state_t next = lamp;
     uint8_t power = lamp.power;
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -253,15 +302,18 @@ static esp_err_t color_get_handler(httpd_req_t *req)
         !query_uint(query, "w", 255, true, &next.w) ||
         !query_uint(query, "brightness", 100, false, &next.brightness) ||
         !query_uint(query, "power", 1, false, &power)) {
+        xSemaphoreGive(lamp_mutex);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected r,g,b,w=0..255; brightness=0..100; power=0|1");
     }
     next.power = power != 0;
     esp_err_t err = lamp_apply(&next);
     if (err != ESP_OK) {
+        xSemaphoreGive(lamp_mutex);
         ESP_LOGE(TAG, "LED update failed: %s", esp_err_to_name(err));
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "LED update failed");
     }
     lamp = next;
+    xSemaphoreGive(lamp_mutex);
     note_web_activity(req);
     return state_get_handler(req);
 }
@@ -271,6 +323,7 @@ static httpd_handle_t start_webserver(void)
 {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();   // 默认 80 端口
     config.lru_purge_enable = true;
+    config.max_uri_handlers = 10;
     httpd_handle_t server = NULL;
 
     if (httpd_start(&server, &config) == ESP_OK) {
@@ -327,6 +380,10 @@ static httpd_handle_t start_webserver(void)
             .uri = "/api/radar", .method = HTTP_GET, .handler = radar_get_handler,
         };
         ESP_ERROR_CHECK(httpd_register_uri_handler(server, &radar_api));
+        httpd_uri_t tap_api={.uri="/api/tap",.method=HTTP_GET,.handler=tap_get_handler};
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server,&tap_api));
+        httpd_uri_t tap_config={.uri="/api/tap/config",.method=HTTP_POST,.handler=tap_config_handler};
+        ESP_ERROR_CHECK(httpd_register_uri_handler(server,&tap_config));
         ESP_LOGI(TAG, "HTTP server started");
     } else {
         ESP_LOGE(TAG, "Error starting HTTP server!");
@@ -342,7 +399,10 @@ void app_main(void)
 {
     makerhub_init();
 
+    lamp_mutex=xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(lamp_mutex?ESP_OK:ESP_ERR_NO_MEM);
     led_strip_init();
+    ESP_ERROR_CHECK(ore_tap_start(lamp_tapped));
     radar_init();
 
 #if MAKERHUB_WIFI_ENABLED

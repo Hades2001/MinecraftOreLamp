@@ -18,7 +18,7 @@ variants = {
 }
 with tempfile.TemporaryDirectory(prefix='ore-variants-') as tmp:
     for name, defines in variants.items():
-        for source in ('makerhub.c', 'minecraft_ore_lamp.c'):
+        for source in ('makerhub.c', 'minecraft_ore_lamp.c', 'ore_tap.c'):
             entry = next(item for item in commands if Path(item['file']).name == source)
             cmd = shlex.split(entry['command'])
             cmd[cmd.index('-o') + 1] = str(Path(tmp) / f'{name}-{source}.o')

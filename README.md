@@ -1,11 +1,12 @@
 # Minecraft Ore Lamp · Mountain Light
 
-ESP-IDF 矿石灯固件，内置中文 RGBW 控制网页。使用组件管理器接入 `yoke_rgbw` 和 `yoke_rad60`，目标为 ESP32-S3、IDF 5.3。
+ESP-IDF 矿石灯固件，内置英文 RGBW 控制网页。使用组件管理器接入 `yoke_rgbw` 和 `yoke_rad60`，目标为 ESP32-S3、IDF 5.3。
 
 | 模块 | 接口 | 信号 | 配置 |
 | --- | --- | --- | --- |
 | Yoke-RGBW | RS-port3 | DATA GPIO13 | 8 颗 GRBW 灯珠 |
 | Yoke-RAD60 | RS-port1 | MCU TX GPIO15、RX GPIO16 | UART1，115200、8N1（本机模块实测） |
+| LIS2DW12TR | 板载系统 I²C | SDA GPIO41、SCL GPIO40 | 0x18/0x19 自动识别，WHO_AM_I=0x44 |
 | PC 串口 | `/dev/ttyACM0` | MakerHub UART0 | 115200、8N1 |
 
 RGBW 输出由 `yoke_rgbw` 负责；亮度缩放与关灯保留颜色的行为不变。雷达独立采样，不自动改变灯光。
@@ -14,6 +15,27 @@ RGBW 输出由 `yoke_rgbw` 负责；亮度缩放与关灯保留颜色的行为�
 
 本地 `vendor/yoke_rad60` 按工程内 AT6010 HCI V1.0 PDF 扩展原组件：每 200 ms 查询 `0x30` 完整感应信息，解析毫米距离、有符号角度、置信度和帧索引；同时支持主动上报类型 0/3/5，兼容旧版 0x0A。只收到开关状态回复不再被当作有效检测数据。补丁来源与解析测试见 [本地驱动说明](vendor/yoke_rad60/README.md)。
 
+## 轻叩切换矿石
+
+轻叩灯体时，按 **钻石 → 红石 → 铁矿 → 金矿 → 钻石** 循环。与网页预设使用相同 RGBW 值，自定义颜色下首次轻叩回到钻石。保留当前亮度与开关状态：关闭时只切换预选颜色；重启仍恢复钻石色。网页自动同步物理操作后的颜色。
+
+板载 LIS2DW12TR 使用 RootMaker 系统 I²C 共享总线，启动时仅探测 0x18/0x19 并校验芯片身份，匹配后配置单击识别；本机已实测地址 0x19、WHO_AM_I=0x44。按 [ST AN5038 §5.6](https://www.st.com/resource/en/application_note/an5038-lis2dw12-alwayson-3axis-accelerometer-stmicroelectronics.pdf) 设置 400 Hz、±2 g、默认三轴 187.5 mg 阈值、60 ms 冲击窗口和 10 ms 安静窗口。默认阈值比此前确认合适的 250 mg 再降低一档，便于稍轻的敲击。开启锁存并每 20 ms 读取 TAP_SRC，不依赖 MCU 中断引脚；保留 350 ms 软件去抖和启动后 500 ms 稳定时间。
+
+检测在独立任务运行，无网络也能切换；与 HTTP 更新共用灯光互斥锁。加速度计未连接或通信失败时保留网页与灯光功能，周期重试初始化。当前参数需结合实际外壳敲击测试校准，不把倾斜/持续移动直接视为轻叩。
+
+网页提供 **1–10 档灵敏度滑条**，向右更灵敏，默认 **8 档（187.5 mg）**；7 档对应此前的 250 mg，1 档为 625 mg，10 档为 62.5 mg。拖动后自动提交，连续拖动合并待保存值；保存失败自动重试，无需点击保存。设置写入 NVS `ore_lamp/tap_sens`，重启读取上次选择；无有效保存值时采用默认 8 档。即使传感器暂未就绪，也能保存设置，恢复通信后应用。
+
+保存成功后由传感器任务重新配置并逐项读回，网页确认实际应用后显示“Applied and saved”；更改设置时保留 500 ms 稳定期，避免配置切换产生伪敲击。仅灵敏度持久化，灯光开关、亮度、颜色仍按原有规则重启恢复。
+
+`GET /api/tap` 返回芯片就绪、地址、身份、读取/事件/接受计数、错误计数、XYZ 加速度（mg），以及 `sensitivity`（保存值/默认值）、`applied_sensitivity`（已读回的芯片设置）、`threshold_mg`（所选阈值），可用于实机排查。`POST /api/tap/config` 接收 `{"sensitivity":8}`，仅接受 1–10 的整数；非法参数返回 400，保存失败返回 500，成功返回当前诊断状态。`accepted` 是通过去抖的单击数；RGBW 写入失败时不会更新逻辑颜色，串口会记录错误。
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I main tests/ore_tap_test.c -o /tmp/ore-tap-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/ore-tap-test
+# 实机网页及 NVS 验证；需 IDF Python + Playwright/Chromium，会复位两次
+python tests/tap_settings_test.py --url http://DEVICE_IP --port /dev/ttyACM0
+```
+
 ## 网页控制
 
 连接设备网络后访问串口日志中的 IP。网页资源全部内置，无外部字体、脚本或云端依赖，支持手机和桌面浏览器。
@@ -21,7 +43,7 @@ RGBW 输出由 `yoke_rgbw` 负责；亮度缩放与关灯保留颜色的行为�
 - 钻石、红石、铁矿、金矿四种光色预设，以及自定义 RGB 和独立白光。
 - 整体亮度 0–100%，开关灯保留当前颜色与亮度；重启恢复钻石色、100% 亮度。
 - 打开网页只读取设备状态，不改变灯光；拖动滑块合并请求并按顺序发送。
-- 连接状态、请求超时和重试提示；每 15 秒读取一次状态，多客户端可同步实际设置。
+- 连接状态、请求超时和重试提示；每 750 毫秒读取一次状态，多客户端可同步实际设置。
 
 ## Wi-Fi 模式
 

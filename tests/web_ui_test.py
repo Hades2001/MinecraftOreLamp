@@ -13,6 +13,10 @@ async def main():
     writes = []
     errors = []
     fail = False
+    tap = dict(ready=True,sensitivity=8,applied_sensitivity=8)
+    tap_writes=[]
+    fail_tap=False
+    apply_tap=True
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
         page = await browser.new_page(viewport={"width": 1280, "height": 980}, device_scale_factor=1)
@@ -24,6 +28,15 @@ async def main():
                 if fail:
                     await request.fulfill(status=503, body='unavailable')
                     return
+                if url.path in ('/api/tap','/api/tap/config'):
+                    if request.request.method=='POST':
+                        if fail_tap:
+                            await request.fulfill(status=500,body='save failed');return
+                        await asyncio.sleep(.15)
+                        value=request.request.post_data_json['sensitivity']
+                        tap_writes.append(value);tap['sensitivity']=value
+                        if apply_tap:tap['applied_sensitivity']=value
+                    await request.fulfill(content_type='application/json',body=json.dumps(tap));return
                 if url.path == '/api/color':
                     params = parse_qs(url.query)
                     state = {k: int(params[k][0]) for k in ['r','g','b','w','brightness']}
@@ -83,6 +96,43 @@ async def main():
             assert await page.locator('#power').is_visible()
             if width == 390:
                 await page.screenshot(path='/tmp/ore-mobile.png', full_page=True)
+        await page.wait_for_function("!document.getElementById('tapControls').disabled")
+        assert not tap_writes, 'Loading must not save sensitivity'
+        assert await page.locator('#tapSensitivity').input_value()=='8'
+        await page.locator('#tapSensitivity').fill('1')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        assert tap['sensitivity']==1 and tap_writes[-1]==1
+        await page.locator('#tapSensitivity').evaluate("el=>{for(let i=2;i<=10;i++){el.value=i;el.dispatchEvent(new Event('input'));}}")
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        assert tap_writes==[1,10],tap_writes
+        await page.locator('#tapSensitivity').fill('2')
+        await page.wait_for_timeout(230)
+        await page.locator('#tapSensitivity').fill('6')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        assert tap['sensitivity']==6 and await page.locator('#tapSensitivity').input_value()=='6'
+        fail_tap=True
+        await page.locator('#tapSensitivity').fill('4')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent.includes('Could not confirm save')")
+        assert tap['sensitivity']==6
+        fail_tap=False
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        assert tap['sensitivity']==4
+        apply_tap=False
+        await page.locator('#tapSensitivity').fill('8')
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applying sensitivity…'")
+        tap['applied_sensitivity']=8
+        await page.wait_for_function("document.getElementById('tapMessage').textContent==='Applied and saved. Retained after restart.'")
+        before=len(tap_writes)
+        await page.reload()
+        await page.wait_for_function("!document.getElementById('tapControls').disabled")
+        assert await page.locator('#tapSensitivity').input_value()=='8' and len(tap_writes)==before
+        # A physical tap updates the device independently of this browser.
+        count = len(writes)
+        state.update(r=0,g=0,b=0,w=255,brightness=37,power=False)
+        await page.wait_for_function("document.querySelector('[data-preset=iron]').getAttribute('aria-pressed') === 'true'", timeout=3000)
+        assert len(writes)==count, 'Polling a physical color change must not write it back'
+        assert await page.locator('#brightness').input_value()=='37'
+        assert await page.locator('#power').get_attribute('aria-checked')=='false'
         assert not errors, errors
         # A disconnected initial load must leave controls disabled, then recover.
         fail = True
@@ -93,7 +143,7 @@ async def main():
         await page.locator('#retry').click()
         await page.wait_for_function("!document.getElementById('controls').disabled")
         await browser.close()
-    print('PASS: initial sync, presets, power, debounce, request ordering, failure/retry, reload, 3 responsive widths')
+    print('PASS: sensitivity defaults/bounds/coalescing/last edit/retry/apply confirmation/reload; physical color update polling, initial sync, presets, power, debounce, request ordering, failure/retry, reload, 3 responsive widths')
 
 if __name__ == '__main__':
     asyncio.run(main())

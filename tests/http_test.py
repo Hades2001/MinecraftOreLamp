@@ -28,7 +28,7 @@ def main():
     original = state()
     try:
         html, headers = request('/')
-        assert 'text/html' in headers['Content-Type'] and '把方块世界'.encode() in html
+        assert 'text/html' in headers['Content-Type'] and 'Light up your block world'.encode() in html
         assert state() == original
         for name in ('diamond','redstone','iron','gold'):
             png, headers = request(f'/{name}.png')

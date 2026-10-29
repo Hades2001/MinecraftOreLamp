@@ -1,25 +1,25 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101714">
-  <title>矿石灯 · Mountain Light</title>
+  <title>Ore Lamp · Mountain Light</title>
   <style>
     :root { color-scheme: dark; --bg:#101714; --panel:#19221d; --line:#303c33; --text:#eef2e9; --muted:#a5b1a5; --accent:#c6ee98; --glow:#00ffff; }
     * { box-sizing:border-box; }
-    body { margin:0; background:var(--bg); color:var(--text); font-family:Inter,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif; }
     button,input { font:inherit; }
     button { cursor:pointer; color:inherit; }
     button:disabled { cursor:wait; opacity:.5; }
     button:focus-visible,input:focus-visible { outline:2px solid var(--accent); outline-offset:5px; }
     .shell { max-width:1080px; margin:auto; padding:32px 32px 22px; }
-    header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding-bottom:28px; border-bottom:1px solid var(--line); }
+    header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; padding-bottom:28px; border-bottom:1px solid var(--line); }
     .brand { display:flex; align-items:center; gap:12px; }
     .logo { width:34px; height:34px; background:var(--accent); border-radius:9px; display:grid; place-items:center; color:#23351a; font-size:22px; }
     .brand strong { font-size:14px; letter-spacing:2px; }
     .brand small { display:block; color:var(--muted); font-size:10px; letter-spacing:3px; margin-top:4px; }
-    .connection { border:1px solid var(--line); background:transparent; border-radius:30px; padding:9px 13px; display:flex; align-items:center; gap:8px; font-size:12px; }
+    .connection { flex-shrink:0; border:1px solid var(--line); background:transparent; border-radius:30px; padding:9px 13px; display:flex; align-items:center; gap:8px; font-size:12px; }
     .dot { width:6px; height:6px; border-radius:50%; background:#b8aa80; }
     .connection[data-state="online"] .dot { background:var(--accent); box-shadow:0 0 8px #c6ee9855; }
     .connection[data-state="error"] .dot { background:#ff9c86; }
@@ -52,7 +52,7 @@
     h2,h3 { margin:0; }
     .section-title h2 { font-size:16px; font-weight:500; }
     .section-title p { margin:6px 0 0; font-size:11px; color:var(--muted); }
-    .power { width:46px; height:27px; border:0; border-radius:20px; background:#414a41; padding:4px; transition:background .2s; }
+    .power { flex-shrink:0; width:46px; height:27px; border:0; border-radius:20px; background:#414a41; padding:4px; transition:background .2s; }
     .power span { display:block; width:19px; height:19px; background:#e6eedf; border-radius:50%; transition:transform .2s; }
     .power[aria-checked="true"] { background:var(--accent); }
     .power[aria-checked="true"] span { background:#28351e; transform:translateX(19px); }
@@ -77,9 +77,10 @@
     .color-copy small { display:block; margin-top:4px; color:var(--muted); font-size:10px; }
     #hexValue { font:12px ui-monospace,monospace; color:var(--muted); }
     .status-bar { margin-top:18px; padding:14px 18px; border:1px solid var(--line); border-radius:12px; display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--muted); font-size:11px; min-height:47px; }
+    .tap-note { color:var(--muted); font-size:12px; line-height:1.7; margin:10px 0 0; }
     #message { line-height:1.6; }
     #retry { border:0; background:transparent; color:var(--accent); padding:6px; white-space:nowrap; }
-    footer { display:flex; justify-content:space-between; gap:12px; margin-top:26px; font-size:10px; letter-spacing:1px; color:var(--muted); }
+    footer { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; margin-top:26px; font-size:10px; letter-spacing:1px; color:var(--muted); }
     @media(max-width:700px) { .shell { padding:22px 18px; } header { padding-bottom:22px; } .intro { margin:26px 0 22px; } h1 { font-size:26px; } .edition { display:none; } .layout { grid-template-columns:1fr; gap:16px; } .preview { min-height:320px; } .stage { min-height:150px; } .ore-hero { width:130px; height:130px; } .preview-top { padding:18px 20px; } .preview-bottom { padding:12px 20px 20px; } .preview-bottom h2 { font-size:21px; } .channels { margin-top:16px; padding-top:14px; } .controls { padding:22px 20px; } .brand strong { font-size:12px; } .connection { font-size:11px; padding:8px 10px; } }
     @media(prefers-reduced-motion:reduce) { *,*::before { transition:none !important; } }
   </style>
@@ -87,48 +88,55 @@
 <body>
   <div class="shell">
     <header>
-      <div class="brand"><span class="logo" aria-hidden="true">◈</span><div><strong>MOUNTAIN LIGHT</strong><small>矿石灯 · 控制台</small></div></div>
-      <button id="connection" class="connection" data-state="pending" title="重新同步设备状态"><span class="dot"></span><span id="connectionText">正在连接</span></button>
+      <div class="brand"><span class="logo" aria-hidden="true">◈</span><div><strong>MOUNTAIN LIGHT</strong><small>ORE LAMP CONTROL</small></div></div>
+      <button id="connection" class="connection" data-state="pending" title="Refresh device status"><span class="dot"></span><span id="connectionText">Connecting</span></button>
     </header>
-    <div class="intro"><div><p class="eyebrow">A LITTLE LIGHT, A LITTLE WORLD</p><h1>把方块世界，点亮。</h1><p>选一块喜欢的矿石，让光成为房间的氛围。</p></div><span class="edition">01 / ORE COLLECTION</span></div>
+    <div class="intro"><div><p class="eyebrow">A LITTLE LIGHT, A LITTLE WORLD</p><h1>Light up your block world.</h1><p>Choose your favorite ore and set the mood.</p></div><span class="edition">01 / ORE COLLECTION</span></div>
     <main class="layout">
-      <section class="preview" id="preview" aria-label="灯光预览">
-        <div class="preview-top"><span class="label">灯光预览</span><span class="chip" id="previewTag">等待同步</span></div>
-        <div class="stage"><div class="halo"></div><img id="hero" class="ore-hero" src="/diamond.png" alt="钻石矿石"></div>
-        <div class="preview-bottom"><h2 id="oreName">钻石矿石</h2><p id="oreDescription">清澈的青蓝，来自地下的微光。</p><div class="channels"><span>R <b id="rValue">—</b></span><span>G <b id="gValue">—</b></span><span>B <b id="bValue">—</b></span><span>W <b id="wRawValue">—</b></span></div></div>
+      <section class="preview" id="preview" aria-label="Light preview">
+        <div class="preview-top"><span class="label">Light preview</span><span class="chip" id="previewTag">Syncing</span></div>
+        <div class="stage"><div class="halo"></div><img id="hero" class="ore-hero" src="/diamond.png" alt="Diamond Ore"></div>
+        <div class="preview-bottom"><h2 id="oreName">Diamond Ore</h2><p id="oreDescription">A cool cyan glow from deep underground.</p><div class="channels"><span>R <b id="rValue">—</b></span><span>G <b id="gValue">—</b></span><span>B <b id="bValue">—</b></span><span>W <b id="wRawValue">—</b></span></div></div>
       </section>
-      <section class="controls" aria-label="灯光控制">
+      <section class="controls" aria-label="Light controls">
         <fieldset id="controls" disabled>
-          <div class="section-title"><div><h2>灯光控制</h2><p id="powerText">正在读取设备状态</p></div><button class="power" id="power" type="button" role="switch" aria-label="灯光电源" aria-checked="true"><span></span></button></div>
+          <div class="section-title"><div><h2>Light controls</h2><p id="powerText">Reading device status</p></div><button class="power" id="power" type="button" role="switch" aria-label="Light power" aria-checked="true"><span></span></button></div>
           <div class="divider"></div>
-          <h3>矿石预设</h3>
+          <h3>Ore presets</h3>
           <div class="presets">
-            <button class="preset" data-preset="diamond" aria-pressed="false"><img src="/diamond.png" alt=""><span>钻石</span></button>
-            <button class="preset" data-preset="redstone" aria-pressed="false"><img src="/redstone.png" alt=""><span>红石</span></button>
-            <button class="preset" data-preset="iron" aria-pressed="false"><img src="/iron.png" alt=""><span>铁矿</span></button>
-            <button class="preset" data-preset="gold" aria-pressed="false"><img src="/gold.png" alt=""><span>金矿</span></button>
+            <button class="preset" data-preset="diamond" aria-pressed="false"><img src="/diamond.png" alt=""><span>Diamond</span></button>
+            <button class="preset" data-preset="redstone" aria-pressed="false"><img src="/redstone.png" alt=""><span>Redstone</span></button>
+            <button class="preset" data-preset="iron" aria-pressed="false"><img src="/iron.png" alt=""><span>Iron</span></button>
+            <button class="preset" data-preset="gold" aria-pressed="false"><img src="/gold.png" alt=""><span>Gold</span></button>
           </div>
-          <div class="slider-label"><label for="brightness">整体亮度</label><output id="brightnessValue" for="brightness">100%</output></div>
+          <div class="slider-label"><label for="brightness">Brightness</label><output id="brightnessValue" for="brightness">100%</output></div>
           <input id="brightness" type="range" min="0" max="100" value="100">
           <div class="divider"></div>
-          <h3>自定义光色</h3>
-          <div class="color-row"><div class="color-input"><input id="colorPicker" type="color" value="#00ffff" aria-label="选择 RGB 光色"></div><div class="color-copy"><label for="colorPicker">RGB 颜色</label><small>点击色块，调出你的专属光色</small></div><span id="hexValue">#00FFFF</span></div>
-          <div class="slider-label"><label for="wSlider">白光补光</label><output id="wValue" for="wSlider">0%</output></div>
+          <h3>Custom color</h3>
+          <div class="color-row"><div class="color-input"><input id="colorPicker" type="color" value="#00ffff" aria-label="Choose RGB color"></div><div class="color-copy"><label for="colorPicker">RGB color</label><small>Pick a custom color</small></div><span id="hexValue">#00FFFF</span></div>
+          <div class="slider-label"><label for="wSlider">White light</label><output id="wValue" for="wSlider">0%</output></div>
           <input id="wSlider" type="range" min="0" max="255" value="0">
         </fieldset>
+        <div class="divider"></div>
+        <fieldset id="tapControls" disabled aria-label="Tap sensitivity">
+          <div class="slider-label"><label for="tapSensitivity">Tap sensitivity</label><output id="tapSensitivityValue" for="tapSensitivity">8 / 10</output></div>
+          <input id="tapSensitivity" type="range" min="1" max="10" step="1" value="8">
+          <p class="tap-note">Slide right for higher sensitivity. Default: 8. Changes save automatically and persist after restart.</p>
+        </fieldset>
+        <p id="tapMessage" class="tap-note" role="status" aria-live="polite">Reading sensitivity…</p>
       </section>
     </main>
-    <div class="status-bar"><span id="message" role="status" aria-live="polite">正在读取灯光状态…</span><button id="retry" hidden>重试</button></div>
-    <footer><span>ROOTMAKER / 像素灵感，日常微光</span><span>本地连接 · 无需云端</span></footer>
+    <div class="status-bar"><span id="message" role="status" aria-live="polite">Reading light status…</span><button id="retry" hidden>Retry</button></div>
+    <footer><span>ROOTMAKER / A LITTLE EVERYDAY GLOW</span><span>Local control · No cloud</span></footer>
   </div>
   <script>
     'use strict';
     const $ = id => document.getElementById(id);
     const presets = {
-      diamond: {color:[0,255,255,0],name:'钻石矿石',description:'清澈的青蓝，来自地下的微光。'},
-      redstone: {color:[255,0,0,0],name:'红石矿石',description:'炽热的红，把冒险的能量带回家。'},
-      iron: {color:[0,0,0,255],name:'铁矿石',description:'简单的白光，陪伴每一个专注时刻。'},
-      gold: {color:[255,136,0,0],name:'金矿石',description:'温暖的金色，让夜晚慢下来。'}
+      diamond: {color:[0,255,255,0],name:'Diamond Ore',description:'A cool cyan glow from deep underground.'},
+      redstone: {color:[255,0,0,0],name:'Redstone Ore',description:'A vivid red glow for your next adventure.'},
+      iron: {color:[0,0,0,255],name:'Iron Ore',description:'Clean white light for quiet moments.'},
+      gold: {color:[255,136,0,0],name:'Gold Ore',description:'Warm golden light for a relaxed evening.'}
     };
     let state = {r:0,g:255,b:255,w:0,brightness:100,power:true};
     let ready = false, busy = false, pending = false, failed = false, timer;
@@ -147,19 +155,19 @@
       $('wSlider').style.setProperty('--fill',state.w / 255 * 100 + '%');
       ['r','g','b','w'].forEach(k => $(k === 'w' ? 'wRawValue' : k+'Value').textContent = state[k]);
       $('power').setAttribute('aria-checked',String(state.power));
-      $('powerText').textContent = state.power ? '已开启 · 随心调节你的光' : '已关闭 · 保留当前光色';
+      $('powerText').textContent = state.power ? 'On · Make it your own' : 'Off · Color retained';
       $('preview').classList.toggle('off',!state.power || state.brightness === 0);
       $('previewTag').textContent = state.power ? state.brightness + '% BRIGHTNESS' : 'LIGHT OFF';
-      $('oreName').textContent = preset ? preset.name : '专属光色';
-      $('oreDescription').textContent = preset ? preset.description : '一点想象，调出属于你的方块世界。';
+      $('oreName').textContent = preset ? preset.name : 'Custom Color';
+      $('oreDescription').textContent = preset ? preset.description : 'Your own color for your own world.';
       $('hero').src = '/' + (key || 'diamond') + '.png';
-      $('hero').alt = preset ? preset.name : '自定义光色的矿石示意';
+      $('hero').alt = preset ? preset.name : 'Ore preview with custom color';
       document.documentElement.style.setProperty('--glow',`rgb(${Math.min(255,state.r+state.w)},${Math.min(255,state.g+state.w)},${Math.min(255,state.b+state.w)})`);
       document.querySelectorAll('[data-preset]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.preset === key)));
     }
     function status(kind, message) {
       $('connection').dataset.state = kind;
-      $('connectionText').textContent = kind === 'online' ? '设备已连接' : kind === 'error' ? '连接异常' : '正在同步';
+      $('connectionText').textContent = kind === 'online' ? 'Connected' : kind === 'error' ? 'Disconnected' : 'Syncing';
       $('message').textContent = message;
       $('retry').hidden = kind !== 'error';
     }
@@ -177,7 +185,7 @@
     }
     function changed() {
       render(); pending = true; failed = false;
-      status('pending','正在应用灯光…');
+      status('pending','Applying light settings…');
       clearTimeout(timer); timer = setTimeout(flush,100);
     }
     async function flush() {
@@ -187,11 +195,11 @@
       try {
         const query = new URLSearchParams({...sent,power:sent.power ? 1 : 0});
         const result = await request('/api/color?' + query);
-        if (!pending) { state = result; render(); status('online','灯光已同步 · 调节会实时应用到矿石灯'); }
+        if (!pending) { state = result; render(); status('online','Light synced · Changes apply instantly'); }
         failed = false;
       } catch (error) {
         failed = true;
-        status('error','未能确认灯光状态，请检查连接后重试。');
+        status('error','Could not confirm light settings. Check your connection and retry.');
       } finally {
         busy = false;
         if (pending && !failed) flush();
@@ -204,9 +212,9 @@
         const result = await request('/api/state');
         if (!pending) { state = result; render(); }
         ready = true; failed = false; $('controls').disabled = false;
-        if (!pending) status('online','灯光已同步 · 调节会实时应用到矿石灯');
+        if (!pending) status('online','Light synced · Changes apply instantly');
       } catch (error) {
-        status('error','无法连接矿石灯，请检查 Wi-Fi 后重试。');
+        status('error','Cannot reach the lamp. Check Wi-Fi and retry.');
       } finally { busy = false; if (pending) flush(); }
     }
     document.querySelectorAll('[data-preset]').forEach(button => button.addEventListener('click',() => {
@@ -224,8 +232,63 @@
     $('retry').addEventListener('click',retry);
     $('connection').addEventListener('click',retry);
     document.addEventListener('visibilitychange',() => { if (!document.hidden) sync(); });
-    setInterval(() => { if (!document.hidden) sync(); },15000);
+    setInterval(() => { if (!document.hidden) sync(); },750);
     sync();
+
+    let tapBusy=false,tapPending=false,tapDirty=false,tapLoaded=false,tapRevision=0,tapTimer;
+    function tapLabel() {
+      const v=Number($('tapSensitivity').value);
+      $('tapSensitivityValue').value=v+' / 10';
+      $('tapSensitivity').style.setProperty('--fill',(v-1)/9*100+'%');
+    }
+    function tapRender(d) {
+      tapLoaded=true;$('tapControls').disabled=false;
+      if(!tapDirty) {
+        $('tapSensitivity').value=d.sensitivity;tapLabel();
+        $('tapMessage').textContent=!d.ready?'Waiting for the tap sensor. You can still save sensitivity.':
+          d.applied_sensitivity===d.sensitivity?'Applied and saved. Retained after restart.':'Applying sensitivity…';
+      }
+    }
+    async function tapRequest(write,value) {
+      const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),4000);
+      try {
+        const options={cache:'no-store',signal:controller.signal};
+        if(write)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sensitivity:value})});
+        const response=await fetch(write?'/api/tap/config':'/api/tap',options);
+        if(!response.ok)throw Error('HTTP '+response.status);
+        const d=await response.json();
+        if(!Number.isInteger(d.sensitivity)||d.sensitivity<1||d.sensitivity>10||
+           !Number.isInteger(d.applied_sensitivity)||d.applied_sensitivity<0||d.applied_sensitivity>10||typeof d.ready!=='boolean')throw Error('Invalid tap settings');
+        return d;
+      } finally {clearTimeout(timeout);}
+    }
+    async function tapFlush() {
+      if(tapBusy||!tapPending)return;
+      tapBusy=true;tapPending=false;const revision=tapRevision,value=Number($('tapSensitivity').value);let failed=false;
+      try {
+        const d=await tapRequest(true,value);
+        if(revision===tapRevision){tapDirty=false;tapRender(d);}
+      } catch(error) {
+        failed=true;tapPending=true;$('tapMessage').textContent='Could not confirm save. Retrying…';
+      } finally {
+        tapBusy=false;
+        if(tapPending&&!failed){clearTimeout(tapTimer);tapTimer=setTimeout(tapFlush,180);}
+      }
+    }
+    async function tapSync() {
+      if(tapBusy||document.hidden)return;
+      if(tapPending){tapFlush();return;}
+      tapBusy=true;const revision=tapRevision;
+      try {const d=await tapRequest(false);if(revision===tapRevision)tapRender(d);}
+      catch(error){if(revision===tapRevision){$('tapMessage').textContent='Could not read sensitivity. Retrying…';if(!tapLoaded)$('tapControls').disabled=true;}}
+      finally {tapBusy=false;if(tapPending){clearTimeout(tapTimer);tapTimer=setTimeout(tapFlush,180);}}
+    }
+    $('tapSensitivity').addEventListener('input',()=>{
+      tapRevision++;tapDirty=true;tapPending=true;tapLabel();
+      $('tapMessage').textContent='Saving sensitivity…';
+      clearTimeout(tapTimer);tapTimer=setTimeout(tapFlush,180);
+    });
+    setInterval(tapSync,1000);tapSync();
   </script>
 </body>
 </html>
