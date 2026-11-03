@@ -11,7 +11,9 @@ root = Path(__file__).resolve().parents[1]
 commands = json.loads((root / 'build/compile_commands.json').read_text())
 variants = {
     'host': [],
-    'softap': ['MAKERHUB_WIFI_MODE=1'],
+    'softap': ['MAKERHUB_WIFI_MODE=1', 'MAKERHUB_SOFTAP_IDLE_MS=0'],
+    'softap_idle': ['MAKERHUB_WIFI_MODE=1'],
+    'wifi_disabled': ['MAKERHUB_WIFI_ENABLED=0'],
     'no_scan': ['MAKERHUB_WIFI_SCAN_ENABLED=0'],
     'no_ntp': ['MAKERHUB_NTP_ENABLED=0'],
     'disabled': ['MAKERHUB_WIFI_ENABLED=0', 'MAKERHUB_NTP_ENABLED=0'],

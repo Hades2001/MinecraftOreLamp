@@ -62,6 +62,15 @@ async def main():
         await page.locator('[data-preset="diamond"]').click()
         await page.wait_for_function("document.getElementById('connection').dataset.state === 'online'")
         assert (state['r'],state['g'],state['b'],state['w']) == (0,255,255,0)
+        for preset,channels in [('diamond',(0,255,255,0)),('redstone',(255,0,0,0)),
+                                ('iron',(0,0,0,255)),('gold',(255,136,0,0))]:
+            await page.locator('#brightness').fill('17')
+            await page.wait_for_function("document.getElementById('connection').dataset.state === 'online'")
+            await page.locator(f'[data-preset="{preset}"]').click()
+            await page.wait_for_function("document.getElementById('connection').dataset.state === 'online'")
+            assert state['brightness']==100 and state['power'], preset
+            assert tuple(state[k] for k in ('r','g','b','w'))==channels
+            assert await page.locator('#brightness').input_value()=='100'
         # Many input events should collapse into the latest desired color.
         before = len(writes)
         await page.locator('#wSlider').evaluate("el => { for(let i=0;i<=255;i++){el.value=i;el.dispatchEvent(new Event('input'));} }")
@@ -148,10 +157,10 @@ async def main():
         assert await page.locator('#tapDebounce').input_value()=='180' and tap['sensitivity']==7
         # A physical tap updates the device independently of this browser.
         count = len(writes)
-        state.update(r=0,g=0,b=0,w=255,brightness=37,power=False)
+        state.update(r=0,g=0,b=0,w=255,brightness=100,power=False)
         await page.wait_for_function("document.querySelector('[data-preset=iron]').getAttribute('aria-pressed') === 'true'", timeout=3000)
         assert len(writes)==count, 'Polling a physical color change must not write it back'
-        assert await page.locator('#brightness').input_value()=='37'
+        assert await page.locator('#brightness').input_value()=='100'
         assert await page.locator('#power').get_attribute('aria-checked')=='false'
         assert not errors, errors
         # A disconnected initial load must leave controls disabled, then recover.

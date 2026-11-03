@@ -77,7 +77,7 @@ def main():
         initial = device.status()
         original = initial['custom_data']['slot1']
         assert initial['ram']['used'] + initial['ram']['free'] == initial['ram']['total']
-        assert initial['cpu']['usage_pct'] is None
+        assert initial['cpu'] == {'usage_pct': 0, 'available': False}
         # Noise, overlapping AA headers, invalid CRC, excessive length, unknown command.
         device.status(b'noise\xaa')
         bad = bytearray(frame(2, {'seq':-1})); bad[-1] ^= 0xff

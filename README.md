@@ -17,7 +17,7 @@ RGBW 输出由 `yoke_rgbw` 负责；亮度缩放与关灯保留颜色的行为�
 
 ## 轻叩切换矿石
 
-轻叩灯体时，按 **钻石 → 红石 → 铁矿 → 金矿 → 钻石** 循环。与网页预设使用相同 RGBW 值，自定义颜色下首次轻叩回到钻石。保留当前亮度与开关状态：关闭时只切换预选颜色；重启仍恢复钻石色。网页自动同步物理操作后的颜色。
+轻叩灯体时，按 **钻石 → 红石 → 铁矿 → 金矿 → 钻石** 循环。与网页预设使用相同 RGBW 值，自定义颜色下首次轻叩回到钻石。每次切换将亮度恢复为 **100%**，保留开关状态：关闭时只更新预选颜色及亮度，不点亮；重启仍恢复钻石色、100% 亮度。网页自动同步物理操作后的颜色。
 
 板载 LIS2DW12TR 使用 RootMaker 系统 I²C 共享总线，启动时仅探测 0x18/0x19 并校验芯片身份，匹配后配置单击识别；本机已实测地址 0x19、WHO_AM_I=0x44。按 [ST AN5038 §5.6](https://www.st.com/resource/en/application_note/an5038-lis2dw12-alwayson-3axis-accelerometer-stmicroelectronics.pdf) 设置 400 Hz、±2 g、默认三轴 187.5 mg 阈值、60 ms 冲击窗口和 10 ms 安静窗口。默认阈值比此前确认合适的 250 mg 再降低一档，便于稍轻的敲击。开启锁存并每 20 ms 读取 TAP_SRC，不依赖 MCU 中断引脚；默认 180 ms 软件防抖和启动后 500 ms 稳定时间。
 
@@ -44,7 +44,7 @@ python tests/tap_settings_test.py --url http://DEVICE_IP --port /dev/ttyACM0
 
 连接设备网络后访问串口日志中的 IP。网页资源全部内置，无外部字体、脚本或云端依赖，支持手机和桌面浏览器。
 
-- 钻石、红石、铁矿、金矿四种光色预设，以及自定义 RGB 和独立白光。
+- 钻石、红石、铁矿、金矿四种光色预设，每次选择均点亮并恢复 **100% 亮度**。保留原色相，RGBW 分别为 `(0,255,255,0)`、`(255,0,0,0)`、`(0,0,0,255)`、`(255,136,0,0)`；金矿绿色 136 用于保持暖金色，不是整体亮度限制。自定义 RGB 和独立白光仍可调节。
 - 整体亮度 0–100%，开关灯保留当前颜色与亮度；重启恢复钻石色、100% 亮度。
 - 打开网页只读取设备状态，不改变灯光；拖动滑块合并请求并按顺序发送。
 - 连接状态、请求超时和重试提示；每 750 毫秒读取一次状态，多客户端可同步实际设置。
@@ -55,10 +55,14 @@ python tests/tap_settings_test.py --url http://DEVICE_IP --port /dev/ttyACM0
 
 | 模式 | 行为 |
 | --- | --- |
-| `MAKERHUB_WIFI_MODE_HOST`（默认） | STA 模式，优先使用 NVS 配置，否则使用 `STA_SSID` / `STA_PASS`；断线后周期重连，延迟联网后也会启动网页。 |
+| `MAKERHUB_WIFI_MODE_HOST`（默认） | STA 模式，优先使用 NVS 配置，否则使用 `STA_SSID` / `STA_PASS`；默认尝试 3 次，连续失败后自动回退 SoftAP；两种网络就绪后均会启动网页。 |
 | `MAKERHUB_WIFI_MODE_SOFTAP` | 创建无密码热点 `MountainLight_xxxx`，后缀为 SoftAP MAC 最后两字节；连接后访问 `http://192.168.4.1/`，最多 4 个客户端。 |
 
-SoftAP 不扫描周围网络，也不启动 NTP。串口可以保存路由器配置，切换到 STA 固件后生效。自定义字段在两种模式下均可使用。
+SoftAP 不扫描周围网络，也不启动 NTP。HOST 固件回退到热点后，通过串口提交 Wi-Fi 配置即可重新连接路由器，无需重新烧录；显式 SoftAP 固件保存配置，切换到 HOST 固件后使用。自定义字段在两种模式下均可使用。
+
+MakerHub 从 `SkeletonLamp` 分支同步，保留主分支的热点名称和 60 秒空闲断开默认值。`makerhub_wifi_set_auto_softap(bool)` 控制失败回退（默认开启），`makerhub_wifi_set_max_failures(unsigned)` 设置失败次数（1–255，默认 3，包含首次尝试），可在初始化前调用。成功获取 IP 后计数清零；关闭自动回退时，达到上限后停止重试，重新提交 Wi-Fi 配置可再尝试。策略只保存在 RAM。`makerhub_wifi_get_state()` 与 `makerhub_wifi_is_softap()` 返回实际运行状态。
+
+Zoner 通信按 [串口物理层约定](doucment/串口物理层约定.md) 执行：下行二进制帧带 CRC16，上行完整 JSON 行。CPU 不进行统计，固定返回 `usage_pct=0, available=false`，修复旧 `null` 值被 Zoner 拒绝的问题。
 
 `MAKERHUB_SOFTAP_IDLE_MS` 默认 60000：客户端连续 60 秒未打开网页或成功调节灯光会被断开；后台状态轮询不算操作。设为 0 可关闭该功能。
 

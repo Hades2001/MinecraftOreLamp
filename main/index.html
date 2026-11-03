@@ -102,7 +102,7 @@
         <fieldset id="controls" disabled>
           <div class="section-title"><div><h2>Light controls</h2><p id="powerText">Reading device status</p></div><button class="power" id="power" type="button" role="switch" aria-label="Light power" aria-checked="true"><span></span></button></div>
           <div class="divider"></div>
-          <h3>Ore presets</h3>
+          <h3>Ore presets</h3><p class="hint">Each preset starts at 100% brightness.</p>
           <div class="presets">
             <button class="preset" data-preset="diamond" aria-pressed="false"><img src="/diamond.png" alt=""><span>Diamond</span></button>
             <button class="preset" data-preset="redstone" aria-pressed="false"><img src="/redstone.png" alt=""><span>Redstone</span></button>
@@ -222,7 +222,7 @@
     }
     document.querySelectorAll('[data-preset]').forEach(button => button.addEventListener('click',() => {
       [state.r,state.g,state.b,state.w] = presets[button.dataset.preset].color;
-      state.power = true; changed();
+      state.brightness = 100; state.power = true; changed();
     }));
     $('colorPicker').addEventListener('input',event => {
       const value = event.target.value;

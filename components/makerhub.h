@@ -35,7 +35,7 @@ extern "C" {
 #define MAKERHUB_WIFI_ENABLED   1   // 1: enable Wi-Fi, 0: build without Wi-Fi
 #endif
 
-// Host 模式连接现有路由器（STA）；SoftAP 模式由设备创建热点。
+// HOST 优先连接现有路由器（STA），默认 3 次失败后回退热点；SoftAP 模式直接创建热点。
 #define MAKERHUB_WIFI_MODE_HOST   0
 #define MAKERHUB_WIFI_MODE_SOFTAP 1
 #ifndef MAKERHUB_WIFI_MODE
@@ -49,12 +49,16 @@ extern "C" {
 #define MAKERHUB_WIFI_SCAN_ENABLED     1   // 1: enable background Wi-Fi scan, 0: disable
 #endif
 
-#define ROOTMAKER_CPU_USAGE_ENABLED       0      // reserved; CPU runtime statistics are currently unavailable
+#define ROOTMAKER_CPU_USAGE_ENABLED 0 // Reserved; protocol reports usage_pct=0 without sampling.
 
 #define ROOTMAKER_CPU_USAGE_INTERVAL_MS   1000   // sampling interval in ms
 
 #ifndef MAKERHUB_SOFTAP_IDLE_MS
 #define MAKERHUB_SOFTAP_IDLE_MS 60000 // 0 disables inactivity disconnection
+#endif
+
+#ifndef MAKERHUB_SOFTAP_SSID_PREFIX
+#define MAKERHUB_SOFTAP_SSID_PREFIX "MountainLight"
 #endif
 
 // IPv4 address in network byte order; records a real web interaction.
@@ -116,7 +120,7 @@ typedef struct {
     makerhub_wifi_simple_cb_t on_connecting;
     makerhub_wifi_got_ip_cb_t on_got_ip; // STA gets IP, or SoftAP starts with its local IP
     makerhub_wifi_simple_cb_t on_connected;
-    makerhub_wifi_fail_cb_t on_connect_failed;
+    makerhub_wifi_fail_cb_t on_connect_failed; // Each failed attempt; inspect get_state() for exhaustion.
     void *user_ctx;
 } makerhub_wifi_event_callbacks_t;
 
@@ -181,6 +185,14 @@ typedef struct {
     makerhub_protocol_t makerhub_protocol;
 } dev_comm_ctx_t;
 
+typedef enum {
+    MAKERHUB_WIFI_STOPPED = 0,
+    MAKERHUB_WIFI_CONNECTING,
+    MAKERHUB_WIFI_CONNECTED, // STA has an IPv4 address.
+    MAKERHUB_WIFI_FAILED,    // Attempt budget exhausted; no automatic STA retries.
+    MAKERHUB_WIFI_SOFTAP_READY,
+} makerhub_wifi_state_t;
+
 // Initialize once from app_main. Register callbacks before initialization.
 void makerhub_init(void);
 esp_err_t makerhub_nvs_has_config(bool *has_config);
@@ -196,6 +208,16 @@ esp_err_t makerhub_ntp_get_local_time(time_t *now, struct tm *local_time);
 
 #if MAKERHUB_WIFI_ENABLED
 void makerhub_wifi_set_event_callbacks(const makerhub_wifi_event_callbacks_t *callbacks);
+// Runtime policy, not persisted. May be configured before makerhub_init().
+// Defaults: automatic SoftAP enabled; 3 failed attempts (including the first).
+void makerhub_wifi_set_auto_softap(bool enabled);
+bool makerhub_wifi_get_auto_softap(void);
+esp_err_t makerhub_wifi_set_max_failures(unsigned count); // 1..255; otherwise INVALID_ARG.
+unsigned makerhub_wifi_get_max_failures(void);
+unsigned makerhub_wifi_get_failure_count(void);
+makerhub_wifi_state_t makerhub_wifi_get_state(void);
+bool makerhub_wifi_is_softap(void); // Actual runtime mode, including HOST fallback.
+// Ready means STA has an IP, or the SoftAP is ready for clients.
 bool wifi_is_connected(void);
 // timeout_ms: 0 polls once, negative waits indefinitely.
 bool wifi_wait_connected(int timeout_ms);

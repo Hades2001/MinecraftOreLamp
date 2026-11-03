@@ -7,6 +7,8 @@
 #include "esp_netif_sntp.h"
 #include "freertos/semphr.h"
 #include "esp_sntp.h"
+#include "esp_check.h"
+#include "freertos/queue.h"
 
 static const char *TAG = "makerhub";
 
@@ -37,6 +39,10 @@ static dev_comm_ctx_t g_comm_ctx = {
 
 #if MAKERHUB_WIFI_ENABLED
 static makerhub_wifi_event_callbacks_t g_wifi_callbacks = {0};
+static atomic_bool g_wifi_auto_softap = true;
+static atomic_uint g_wifi_max_failures = 3;
+static atomic_bool g_wifi_softap = MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_SOFTAP;
+static _Atomic makerhub_wifi_state_t g_wifi_state = MAKERHUB_WIFI_STOPPED;
 #endif
 #if MAKERHUB_WIFI_ENABLED || MAKERHUB_NTP_ENABLED
 static atomic_bool g_wifi_ready = false;
@@ -53,10 +59,6 @@ typedef struct {
     char slot3[MAKERHUB_SLOT_MAX_LEN + 1];
 } saved_config_t;
 static saved_config_t g_config;
-#if MAKERHUB_WIFI_ENABLED && MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
-static SemaphoreHandle_t g_wifi_mutex;
-static atomic_bool g_wifi_connecting = false;
-#endif
 #if MAKERHUB_NTP_ENABLED
 static bool g_ntp_started = false;
 static atomic_bool g_ntp_synced = false;
@@ -192,7 +194,11 @@ static void ntp_time_sync_notification_cb(struct timeval *tv)
 
 esp_err_t makerhub_ntp_start(void)
 {
-    if (!g_ntp_mutex || !g_wifi_ready || MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_SOFTAP) {
+    if (!g_ntp_mutex || !g_wifi_ready
+#if MAKERHUB_WIFI_ENABLED
+        || g_wifi_softap
+#endif
+    ) {
         return ESP_ERR_INVALID_STATE;
     }
     xSemaphoreTake(g_ntp_mutex, portMAX_DELAY);
@@ -327,170 +333,14 @@ esp_err_t makerhub_ntp_get_local_time(time_t *now, struct tm *local_time)
 
 #if MAKERHUB_WIFI_ENABLED
 
-#if MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
-static esp_err_t wifi_reload_from_nvs_and_reconnect(void)
-{
-    wifi_config_t config = {0};
-    xSemaphoreTake(g_config_mutex, portMAX_DELAY);
-    memcpy(config.sta.ssid, g_config.ssid, sizeof(config.sta.ssid));
-    memcpy(config.sta.password, g_config.pass, sizeof(config.sta.password));
-    xSemaphoreGive(g_config_mutex);
-    config.sta.threshold.authmode = config.sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    config.sta.pmf_cfg.capable = true;
-    xSemaphoreTake(g_wifi_mutex, portMAX_DELAY);
-    esp_wifi_disconnect();
-    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
-    g_wifi_connecting = false;
-    xSemaphoreGive(g_wifi_mutex);
-    return err;
-}
-
-#if MAKERHUB_WIFI_SCAN_ENABLED
-static void wifi_scan_update_cache(void)
-{
-    wifi_scan_config_t scan_cfg = {
-        .ssid = NULL,
-        .bssid = NULL,
-        .channel = 0,
-        .show_hidden = false,
-    };
-
-    ESP_LOGI(TAG, "Start Wi-Fi scan (disconnected state)...");
-    esp_err_t scan_ret = esp_wifi_scan_start(&scan_cfg, true);
-    if (scan_ret != ESP_OK) {
-        ESP_LOGW(TAG, "Wi-Fi scan failed: %s", esp_err_to_name(scan_ret));
-        return;
-    }
-
-    uint16_t ap_num = MAX_SCAN_AP;
-    wifi_ap_record_t ap_records[MAX_SCAN_AP] = {0};
-    if (esp_wifi_scan_get_ap_records(&ap_num, ap_records) != ESP_OK) {
-        ESP_LOGW(TAG, "Wi-Fi scan get records failed.");
-        return;
-    }
-
-    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
-    g_comm_ctx.wifi_ap_count = ap_num;
-    for (int i = 0; i < ap_num; ++i) {
-        strncpy(g_comm_ctx.wifi_scan_list[i].ssid,
-                (const char *)ap_records[i].ssid,
-                sizeof(g_comm_ctx.wifi_scan_list[i].ssid) - 1);
-        g_comm_ctx.wifi_scan_list[i].ssid[sizeof(g_comm_ctx.wifi_scan_list[i].ssid) - 1] = '\0';
-        g_comm_ctx.wifi_scan_list[i].rssi = ap_records[i].rssi;
-    }
-
-    g_comm_ctx.last_scan_ts_ms = esp_timer_get_time() / 1000;
-    xSemaphoreGive(g_state_mutex);
-    ESP_LOGI(TAG, "Wi-Fi scan done: %u AP found.", ap_num);
-}
-
-#endif
-
-/* ==== Wi-Fi 事件处理（STA 模式） ==== */
-static void wifi_event_handler(void *arg,
-                               esp_event_base_t event_base,
-                               int32_t event_id,
-                               void *event_data)
-{
-    if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-
-        ESP_LOGI(TAG, "Wi-Fi STA started, connecting...");
-    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED) {
-        if (g_wifi_callbacks.on_connected) {
-            g_wifi_callbacks.on_connected(g_wifi_callbacks.user_ctx);
-        }
-        ESP_LOGI(TAG, "Wi-Fi connected to AP.");
-    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        wifi_event_sta_disconnected_t *event = (wifi_event_sta_disconnected_t *)event_data;
-        bool was_connected = g_wifi_ready;
-
-        ESP_LOGW(TAG, "Wi-Fi disconnected");
-        g_wifi_ready = false;
-        g_wifi_connecting = false;
-        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
-        strcpy(g_comm_ctx.ip, "0.0.0.0");
-        g_comm_ctx.ssid[0] = '\0';
-        xSemaphoreGive(g_state_mutex);
-
-        if (was_connected) {
-            if (g_wifi_callbacks.on_disconnected) {
-                g_wifi_callbacks.on_disconnected(g_wifi_callbacks.user_ctx);
-            }
-        } else if (g_wifi_callbacks.on_connect_failed) {
-            wifi_err_reason_t reason = event ? event->reason : WIFI_REASON_UNSPECIFIED;
-            g_wifi_callbacks.on_connect_failed(reason, g_wifi_callbacks.user_ctx);
-        }
-    } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
-        snprintf(g_comm_ctx.ip, sizeof(g_comm_ctx.ip), IPSTR, IP2STR(&event->ip_info.ip));
-        ESP_LOGI(TAG, "Got IP: %s", g_comm_ctx.ip);
-        g_wifi_ready = true;
-
-        wifi_ap_record_t ap;
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
-            strncpy(g_comm_ctx.ssid, (const char *)ap.ssid, sizeof(g_comm_ctx.ssid) - 1);
-        } else {
-            g_comm_ctx.ssid[0] = '\0';
-        }
-
-        xSemaphoreGive(g_state_mutex);
-        makerhub_ntp_start();
-
-        if (g_wifi_callbacks.on_got_ip) {
-            g_wifi_callbacks.on_got_ip(g_comm_ctx.ip, g_wifi_callbacks.user_ctx);
-        }
-    }
-}
-
-static void wifi_init_sta(void)
-{
-    if (!g_comm_ctx.wifi_enabled) {
-        ESP_LOGW(TAG, "Wi-Fi disabled by macro.");
-        return;
-    }
-
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-
-    g_comm_ctx.sta_netif = esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT,
-        ESP_EVENT_ANY_ID,
-        &wifi_event_handler,
-        NULL,
-        NULL));
-
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT,
-        IP_EVENT_STA_GOT_IP,
-        &wifi_event_handler,
-        NULL,
-        NULL));
-
-    wifi_config_t wifi_config = {0};
-    const char *ssid = g_config.ssid[0] ? g_config.ssid : STA_SSID;
-    const char *pass = g_config.ssid[0] ? g_config.pass : STA_PASS;
-    memcpy(wifi_config.sta.ssid, ssid, strnlen(ssid, sizeof(wifi_config.sta.ssid)));
-    memcpy(wifi_config.sta.password, pass, strnlen(pass, sizeof(wifi_config.sta.password)));
-    wifi_config.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-    wifi_config.sta.pmf_cfg = (wifi_pmf_config_t){
-        .capable = true,
-        .required = false,
-    };
-
-    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
-
-    ESP_LOGI(TAG, "Wi-Fi STA init done.");
-}
-#else
+typedef struct {
+    esp_event_base_t base;
+    int32_t id;
+    wifi_err_reason_t reason;
+    esp_ip4_addr_t ip;
+    uint8_t mac[6];
+    uint16_t aid;
+} wifi_message_t;
 typedef struct {
     bool active;
     uint8_t mac[6];
@@ -498,205 +348,378 @@ typedef struct {
     uint32_t ip;
     TickType_t last_operation;
 } ap_client_t;
-
+static QueueHandle_t g_wifi_events;
+static esp_netif_t *g_ap_netif;
 static ap_client_t g_ap_clients[4];
 static SemaphoreHandle_t g_ap_clients_mutex;
+static atomic_bool g_wifi_reconfigure;
+static atomic_uint g_wifi_failures;
+static bool g_wifi_started, g_wifi_starting, g_wifi_stopping, g_wifi_switch_pending, g_wifi_attempt;
+static int64_t g_wifi_deadline, g_wifi_retry_at;
+static int g_wifi_next_mode = MAKERHUB_WIFI_MODE;
+
+void makerhub_wifi_set_auto_softap(bool enabled) { g_wifi_auto_softap = enabled; }
+bool makerhub_wifi_get_auto_softap(void) { return g_wifi_auto_softap; }
+esp_err_t makerhub_wifi_set_max_failures(unsigned count)
+{
+    if (!count || count > 255) return ESP_ERR_INVALID_ARG;
+    g_wifi_max_failures = count;
+    return ESP_OK;
+}
+unsigned makerhub_wifi_get_max_failures(void) { return g_wifi_max_failures; }
+unsigned makerhub_wifi_get_failure_count(void) { return g_wifi_failures; }
+makerhub_wifi_state_t makerhub_wifi_get_state(void) { return g_wifi_state; }
+bool makerhub_wifi_is_softap(void) { return g_wifi_softap; }
+
+static void wifi_set_state(makerhub_wifi_state_t state)
+{
+    g_wifi_state = state;
+    ESP_LOGI(TAG, "Network state=%d failures=%u/%u", state,
+             (unsigned)g_wifi_failures, (unsigned)g_wifi_max_failures);
+}
 
 void makerhub_wifi_note_activity(uint32_t ip)
 {
     if (!g_ap_clients_mutex) return;
     xSemaphoreTake(g_ap_clients_mutex, portMAX_DELAY);
     for (size_t i = 0; i < 4; ++i) {
-        if (g_ap_clients[i].active && g_ap_clients[i].ip == ip) {
+        if (g_ap_clients[i].active && g_ap_clients[i].ip == ip)
             g_ap_clients[i].last_operation = xTaskGetTickCount();
-        }
     }
     xSemaphoreGive(g_ap_clients_mutex);
 }
 
-static void wifi_ap_expire_clients(void)
+static void wifi_clear_connection(void)
 {
-    if (MAKERHUB_SOFTAP_IDLE_MS <= 0) return;
-    xSemaphoreTake(g_ap_clients_mutex, portMAX_DELAY);
-    for (size_t i = 0; i < 4; ++i) {
-        ap_client_t *client = &g_ap_clients[i];
-        if (client->active && (TickType_t)(xTaskGetTickCount() - client->last_operation) >=
-            pdMS_TO_TICKS(MAKERHUB_SOFTAP_IDLE_MS)) {
-            esp_err_t err = esp_wifi_deauth_sta(client->aid);
-            ESP_LOGI(TAG, "SoftAP idle timeout: disconnect AID=%u, result=%s",
-                     client->aid, esp_err_to_name(err));
-            if (err == ESP_OK) client->active = false;
-        }
-    }
-    xSemaphoreGive(g_ap_clients_mutex);
+    g_wifi_ready = false;
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    strcpy(g_comm_ctx.ip, "0.0.0.0");
+    g_comm_ctx.ssid[0] = 0;
+    xSemaphoreGive(g_state_mutex);
+#if MAKERHUB_NTP_ENABLED
+    xSemaphoreTake(g_ntp_mutex, portMAX_DELAY);
+    if (g_ntp_started) { esp_netif_sntp_deinit(); g_ntp_started = false; }
+    g_ntp_state = MAKERHUB_NTP_STATE_STOPPED;
+    xSemaphoreGive(g_ntp_mutex);
+#endif
 }
 
-static void wifi_ap_idle_task(void *arg)
+// Driver callbacks only enqueue events. A single worker owns start/stop,
+// retries and user callbacks; no blocking Wi-Fi work runs on the event loop.
+static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        wifi_ap_expire_clients();
-    }
+    wifi_message_t message = {.base=base, .id=id};
+    if (base == WIFI_EVENT) {
+        if (id == WIFI_EVENT_STA_DISCONNECTED) {
+            message.reason = ((wifi_event_sta_disconnected_t *)data)->reason;
+        } else if (id == WIFI_EVENT_AP_STACONNECTED) {
+            wifi_event_ap_staconnected_t *event = data;
+            memcpy(message.mac, event->mac, 6); message.aid = event->aid;
+        } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
+            wifi_event_ap_stadisconnected_t *event = data;
+            memcpy(message.mac, event->mac, 6);
+        } else if (id != WIFI_EVENT_STA_START && id != WIFI_EVENT_STA_STOP &&
+                   id != WIFI_EVENT_STA_CONNECTED && id != WIFI_EVENT_AP_START && id != WIFI_EVENT_AP_STOP) return;
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        message.ip = ((ip_event_got_ip_t *)data)->ip_info.ip;
+    } else if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
+        ip_event_ap_staipassigned_t *event = data;
+        memcpy(message.mac, event->mac, 6); message.ip = event->ip;
+    } else if (base != IP_EVENT || id != IP_EVENT_STA_LOST_IP) return;
+    // The worker never waits for the event loop; backpressure preserves STOP
+    // ordering, so old disconnects cannot count against new credentials.
+    xQueueSend(g_wifi_events, &message, portMAX_DELAY);
 }
 
-static void wifi_ap_event_handler(void *arg, esp_event_base_t event_base,
-                                  int32_t event_id, void *event_data)
+static esp_err_t wifi_start_mode(int mode)
 {
-    if (event_base == IP_EVENT && event_id == IP_EVENT_AP_STAIPASSIGNED) {
-        ip_event_ap_staipassigned_t *event = event_data;
+    g_wifi_softap = mode == MAKERHUB_WIFI_MODE_SOFTAP;
+    wifi_config_t config = {0};
+    wifi_interface_t iface;
+    if (g_wifi_softap) {
+        iface = WIFI_IF_AP;
+        uint8_t mac[6];
+        ESP_RETURN_ON_ERROR(esp_wifi_get_mac(WIFI_IF_AP, mac), TAG, "AP MAC");
+        snprintf((char *)config.ap.ssid, sizeof(config.ap.ssid),
+                 MAKERHUB_SOFTAP_SSID_PREFIX "_%02X%02X", mac[4], mac[5]);
+        config.ap.ssid_len = strlen((char *)config.ap.ssid);
+        config.ap.channel = 1;
+        config.ap.max_connection = 4;
+        config.ap.authmode = WIFI_AUTH_OPEN;
         xSemaphoreTake(g_ap_clients_mutex, portMAX_DELAY);
-        for (size_t i = 0; i < 4; ++i) {
-            if (g_ap_clients[i].active && memcmp(g_ap_clients[i].mac, event->mac, 6) == 0)
-                g_ap_clients[i].ip = event->ip.addr;
-        }
+        memset(g_ap_clients, 0, sizeof(g_ap_clients));
         xSemaphoreGive(g_ap_clients_mutex);
+    } else {
+        iface = WIFI_IF_STA;
+        xSemaphoreTake(g_config_mutex, portMAX_DELAY);
+        // Saved credentials win; keep compile-time defaults for legacy users.
+        const char *ssid = g_config.ssid[0] ? g_config.ssid : STA_SSID;
+        const char *pass = g_config.ssid[0] ? g_config.pass : STA_PASS;
+        memcpy(config.sta.ssid, ssid, strnlen(ssid, sizeof(config.sta.ssid)));
+        memcpy(config.sta.password, pass, strnlen(pass, sizeof(config.sta.password)));
+        xSemaphoreGive(g_config_mutex);
+        config.sta.threshold.authmode = config.sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+        config.sta.pmf_cfg.capable = true;
+        config.sta.failure_retry_cnt = 0; // One esp_wifi_connect call = one attempt.
+    }
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(g_wifi_softap ? WIFI_MODE_AP : WIFI_MODE_STA), TAG, "mode");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(iface, &config), TAG, "config");
+    wifi_set_state(MAKERHUB_WIFI_CONNECTING);
+    esp_err_t err = esp_wifi_start();
+    g_wifi_starting = err == ESP_OK;
+    return err;
+}
+
+static void wifi_switch_mode(int mode)
+{
+    g_wifi_next_mode = mode;
+    g_wifi_attempt = false;
+    wifi_clear_connection();
+    if (g_wifi_stopping) return; // The pending STOP will apply the newest request.
+    if (g_wifi_starting) { g_wifi_switch_pending = true; return; }
+    if (g_wifi_started) {
+        g_wifi_stopping = true;
+        esp_err_t err = esp_wifi_stop();
+        if (err == ESP_OK) return; // Wait for STOP before applying the next config.
+        g_wifi_stopping = false;
+        ESP_LOGE(TAG, "Wi-Fi stop: %s", esp_err_to_name(err));
+        wifi_set_state(MAKERHUB_WIFI_FAILED);
         return;
     }
-    if (event_base != WIFI_EVENT) return;
-    if (event_id == WIFI_EVENT_AP_STACONNECTED) {
-        wifi_event_ap_staconnected_t *event = event_data;
-        xSemaphoreTake(g_ap_clients_mutex, portMAX_DELAY);
-        for (size_t i = 0; i < 4; ++i) {
-            if (!g_ap_clients[i].active) {
-                g_ap_clients[i] = (ap_client_t){.active = true, .aid = event->aid,
-                    .last_operation = xTaskGetTickCount()};
-                memcpy(g_ap_clients[i].mac, event->mac, 6);
-                break;
-            }
-        }
-        xSemaphoreGive(g_ap_clients_mutex);
-        ESP_LOGI(TAG, "SoftAP client connected: AID=%u, idle timeout=%d ms", event->aid, MAKERHUB_SOFTAP_IDLE_MS);
-    } else if (event_id == WIFI_EVENT_AP_STADISCONNECTED) {
-        wifi_event_ap_stadisconnected_t *event = event_data;
-        xSemaphoreTake(g_ap_clients_mutex, portMAX_DELAY);
-        for (size_t i = 0; i < 4; ++i) {
-            if (memcmp(g_ap_clients[i].mac, event->mac, 6) == 0) g_ap_clients[i].active = false;
-        }
-        xSemaphoreGive(g_ap_clients_mutex);
-    } else if (event_id == WIFI_EVENT_AP_START) {
-        // In AP mode, connected means the local network is ready for clients.
-        g_wifi_ready = true;
-        ESP_LOGI(TAG, "SoftAP ready: SSID=%s, URL=http://%s", g_comm_ctx.ssid, g_comm_ctx.ip);
-        if (g_wifi_callbacks.on_connected) {
-            g_wifi_callbacks.on_connected(g_wifi_callbacks.user_ctx);
-        }
-        if (g_wifi_callbacks.on_got_ip) {
-            g_wifi_callbacks.on_got_ip(g_comm_ctx.ip, g_wifi_callbacks.user_ctx);
-        }
-    } else if (event_id == WIFI_EVENT_AP_STOP) {
-        g_wifi_ready = false;
-        if (g_wifi_callbacks.on_disconnected) {
-            g_wifi_callbacks.on_disconnected(g_wifi_callbacks.user_ctx);
-        }
+    esp_err_t err = wifi_start_mode(mode);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi start: %s", esp_err_to_name(err));
+        wifi_set_state(MAKERHUB_WIFI_FAILED);
     }
 }
 
-static void wifi_init_softap(void)
+static void wifi_attempt_failed(wifi_err_reason_t reason)
 {
-    g_ap_clients_mutex = xSemaphoreCreateMutex();
-    assert(g_ap_clients_mutex != NULL);
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_t *ap_netif = esp_netif_create_default_wifi_ap();
-    assert(ap_netif != NULL);
+    g_wifi_attempt = false;
+    ++g_wifi_failures;
+    wifi_clear_connection();
+    ESP_LOGW(TAG, "STA attempt failed: reason=%u (%u/%u)", reason,
+             (unsigned)g_wifi_failures, (unsigned)g_wifi_max_failures);
+    if (g_wifi_failures >= g_wifi_max_failures) {
+        wifi_set_state(MAKERHUB_WIFI_FAILED);
+        if (g_wifi_auto_softap) wifi_switch_mode(MAKERHUB_WIFI_MODE_SOFTAP);
+    }
+    g_wifi_retry_at = esp_timer_get_time()/1000 + 1000;
+    if (g_wifi_callbacks.on_connect_failed)
+        g_wifi_callbacks.on_connect_failed(reason, g_wifi_callbacks.user_ctx);
+}
 
-    // Explicitly pin the AP gateway and DHCP subnet to 192.168.4.1/24.
-    ESP_ERROR_CHECK(esp_netif_dhcps_stop(ap_netif));
-    esp_netif_ip_info_t ip_info = {0};
-    IP4_ADDR(&ip_info.ip, 192, 168, 4, 1);
-    IP4_ADDR(&ip_info.gw, 192, 168, 4, 1);
-    IP4_ADDR(&ip_info.netmask, 255, 255, 255, 0);
-    ESP_ERROR_CHECK(esp_netif_set_ip_info(ap_netif, &ip_info));
-    ESP_ERROR_CHECK(esp_netif_dhcps_start(ap_netif));
-    snprintf(g_comm_ctx.ip, sizeof(g_comm_ctx.ip), IPSTR, IP2STR(&ip_info.ip));
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_ap_event_handler, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_AP_STAIPASSIGNED, wifi_ap_event_handler, NULL, NULL));
-    BaseType_t task_ok = xTaskCreate(wifi_ap_idle_task, "ap_idle", 3072, NULL, 4, NULL);
-    assert(task_ok == pdPASS);
-
-    uint8_t mac[6];
-    ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_AP, mac));
-    wifi_config_t ap_config = {0};
-    snprintf((char *)ap_config.ap.ssid, sizeof(ap_config.ap.ssid),
-             "MountainLight_%02X%02X", mac[4], mac[5]);
-    ap_config.ap.ssid_len = strlen((const char *)ap_config.ap.ssid);
-    ap_config.ap.channel = 1;
-    ap_config.ap.max_connection = 4;
-    ap_config.ap.authmode = WIFI_AUTH_OPEN;
-    snprintf(g_comm_ctx.ssid, sizeof(g_comm_ctx.ssid), "%s", (char *)ap_config.ap.ssid);
-
-    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
+#if MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
+static esp_err_t wifi_reload_from_nvs_and_reconnect(void)
+{
+    // Durable config already updated. Worker applies it without blocking UART ACK.
+    g_wifi_reconfigure = true;
+    return ESP_OK;
 }
 #endif
 
-void makerhub_wifi_set_event_callbacks(const makerhub_wifi_event_callbacks_t *callbacks)
+#if MAKERHUB_WIFI_SCAN_ENABLED
+static void wifi_scan_update_cache(void)
 {
-    if (callbacks) {
-        g_wifi_callbacks = *callbacks;
-    } else {
-        memset(&g_wifi_callbacks, 0, sizeof(g_wifi_callbacks));
+    wifi_scan_config_t config = {0};
+    if (esp_wifi_scan_start(&config, true) != ESP_OK) return;
+    wifi_ap_record_t records[MAX_SCAN_AP] = {0};
+    uint16_t count = MAX_SCAN_AP;
+    if (esp_wifi_scan_get_ap_records(&count, records) != ESP_OK) return;
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    g_comm_ctx.wifi_ap_count = count;
+    for (unsigned i=0; i<count; ++i) {
+        memcpy(g_comm_ctx.wifi_scan_list[i].ssid, records[i].ssid, 32);
+        g_comm_ctx.wifi_scan_list[i].ssid[32] = 0;
+        g_comm_ctx.wifi_scan_list[i].rssi = records[i].rssi;
+    }
+    g_comm_ctx.last_scan_ts_ms = esp_timer_get_time()/1000;
+    xSemaphoreGive(g_state_mutex);
+}
+#endif
+
+static void wifi_process_event(const wifi_message_t *m)
+{
+    if (m->base == WIFI_EVENT && (m->id == WIFI_EVENT_STA_STOP || m->id == WIFI_EVENT_AP_STOP)) {
+        g_wifi_started = false;
+        if (g_wifi_stopping) {
+            g_wifi_stopping = false;
+            wifi_switch_mode(g_wifi_next_mode);
+        }
+        return;
+    }
+    if (g_wifi_stopping) return;
+    if (m->base == WIFI_EVENT && (m->id == WIFI_EVENT_STA_START || m->id == WIFI_EVENT_AP_START)) {
+        g_wifi_starting = false;
+        g_wifi_started = true;
+        if (g_wifi_switch_pending) {
+            g_wifi_switch_pending = false;
+            wifi_switch_mode(g_wifi_next_mode);
+            return;
+        }
+    }
+    if (m->base == WIFI_EVENT && m->id == WIFI_EVENT_STA_START && !g_wifi_softap) {
+        g_wifi_started = true;
+        g_wifi_retry_at = 0;
+    } else if (m->base == WIFI_EVENT && m->id == WIFI_EVENT_STA_CONNECTED && g_wifi_attempt) {
+        if (g_wifi_callbacks.on_connected) g_wifi_callbacks.on_connected(g_wifi_callbacks.user_ctx);
+    } else if (m->base == WIFI_EVENT && m->id == WIFI_EVENT_STA_DISCONNECTED && !g_wifi_softap) {
+        if (g_wifi_ready) {
+            wifi_clear_connection();
+            g_wifi_failures = 0;
+            wifi_set_state(MAKERHUB_WIFI_CONNECTING);
+            g_wifi_retry_at = esp_timer_get_time()/1000 + 1000;
+            if (g_wifi_callbacks.on_disconnected) g_wifi_callbacks.on_disconnected(g_wifi_callbacks.user_ctx);
+        } else if (g_wifi_attempt) wifi_attempt_failed(m->reason);
+    } else if (m->base == IP_EVENT && m->id == IP_EVENT_STA_GOT_IP && !g_wifi_softap &&
+               (g_wifi_attempt || g_wifi_ready)) {
+        g_wifi_attempt = false;
+        g_wifi_failures = 0;
+        char ip[16];
+        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&m->ip));
+        wifi_ap_record_t ap = {0};
+        esp_wifi_sta_get_ap_info(&ap);
+        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+        strcpy(g_comm_ctx.ip, ip);
+        memcpy(g_comm_ctx.ssid, ap.ssid, 32); g_comm_ctx.ssid[32] = 0;
+        xSemaphoreGive(g_state_mutex);
+        g_wifi_ready = true;
+        wifi_set_state(MAKERHUB_WIFI_CONNECTED);
+        ESP_LOGI(TAG, "Got IP: %s", ip);
+        makerhub_ntp_start();
+        if (g_wifi_callbacks.on_got_ip) g_wifi_callbacks.on_got_ip(ip, g_wifi_callbacks.user_ctx);
+    } else if (m->base == IP_EVENT && m->id == IP_EVENT_STA_LOST_IP && !g_wifi_softap && g_wifi_ready) {
+        g_wifi_failures = 0;
+        wifi_set_state(MAKERHUB_WIFI_CONNECTING);
+        wifi_switch_mode(MAKERHUB_WIFI_MODE_HOST);
+        if (g_wifi_callbacks.on_disconnected) g_wifi_callbacks.on_disconnected(g_wifi_callbacks.user_ctx);
+    } else if (m->base == WIFI_EVENT && m->id == WIFI_EVENT_AP_START && g_wifi_softap) {
+        g_wifi_started = true;
+        esp_netif_ip_info_t info;
+        esp_netif_get_ip_info(g_ap_netif, &info);
+        wifi_config_t config;
+        esp_wifi_get_config(WIFI_IF_AP, &config);
+        char ip[16];
+        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info.ip));
+        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+        strcpy(g_comm_ctx.ip, ip);
+        memcpy(g_comm_ctx.ssid, config.ap.ssid, 32); g_comm_ctx.ssid[32] = 0;
+        xSemaphoreGive(g_state_mutex);
+        g_wifi_ready = true;
+        wifi_set_state(MAKERHUB_WIFI_SOFTAP_READY);
+        ESP_LOGI(TAG, "SoftAP ready: SSID=%s, URL=http://%s", config.ap.ssid, ip);
+        if (g_wifi_callbacks.on_connected) g_wifi_callbacks.on_connected(g_wifi_callbacks.user_ctx);
+        if (g_wifi_callbacks.on_got_ip) g_wifi_callbacks.on_got_ip(ip, g_wifi_callbacks.user_ctx);
+    } else if (g_wifi_softap) {
+        xSemaphoreTake(g_ap_clients_mutex, portMAX_DELAY);
+        for (unsigned i=0; i<4; ++i) {
+            ap_client_t *client = &g_ap_clients[i];
+            if (m->base == WIFI_EVENT && m->id == WIFI_EVENT_AP_STACONNECTED && !client->active) {
+                *client = (ap_client_t){.active=true, .aid=m->aid, .last_operation=xTaskGetTickCount()};
+                memcpy(client->mac, m->mac, 6); break;
+            }
+            if (client->active && memcmp(client->mac, m->mac, 6)==0) {
+                if (m->base == IP_EVENT && m->id == IP_EVENT_AP_STAIPASSIGNED) client->ip = m->ip.addr;
+                if (m->base == WIFI_EVENT && m->id == WIFI_EVENT_AP_STADISCONNECTED) client->active = false;
+            }
+        }
+        xSemaphoreGive(g_ap_clients_mutex);
     }
 }
 
-bool wifi_is_connected(void)
+static void wifi_maintenance_task(void *arg)
 {
-    return g_wifi_ready;
+    wifi_switch_mode(MAKERHUB_WIFI_MODE);
+    for (;;) {
+        wifi_message_t message;
+        if (xQueueReceive(g_wifi_events, &message, pdMS_TO_TICKS(50))) wifi_process_event(&message);
+        if (atomic_exchange(&g_wifi_reconfigure, false)) {
+            g_wifi_failures = 0;
+            wifi_set_state(MAKERHUB_WIFI_CONNECTING);
+            wifi_switch_mode(MAKERHUB_WIFI_MODE_HOST);
+        }
+        int64_t now = esp_timer_get_time()/1000;
+        if (!g_wifi_stopping && g_wifi_started && !g_wifi_softap && !g_wifi_ready) {
+            if (g_wifi_state == MAKERHUB_WIFI_FAILED) {
+                // Enabling fallback later also releases a previously failed STA.
+                if (g_wifi_auto_softap) wifi_switch_mode(MAKERHUB_WIFI_MODE_SOFTAP);
+            } else if (g_wifi_attempt && now >= g_wifi_deadline) {
+                wifi_attempt_failed(WIFI_REASON_CONNECTION_FAIL);
+                // Stop/start is also the event fence for a DHCP timeout.
+                if (!g_wifi_stopping && g_wifi_state != MAKERHUB_WIFI_FAILED)
+                    wifi_switch_mode(MAKERHUB_WIFI_MODE_HOST);
+                else if (!g_wifi_stopping) esp_wifi_disconnect();
+            } else if (!g_wifi_attempt && g_wifi_failures >= g_wifi_max_failures) {
+                // A reduced runtime budget also applies before the next attempt.
+                wifi_set_state(MAKERHUB_WIFI_FAILED);
+                if (g_wifi_auto_softap) wifi_switch_mode(MAKERHUB_WIFI_MODE_SOFTAP);
+            } else if (!g_wifi_attempt && now >= g_wifi_retry_at) {
+#if MAKERHUB_WIFI_SCAN_ENABLED
+                if (now - g_comm_ctx.last_scan_ts_ms >= MAKERHUB_WIFI_SCAN_INTERVAL_MS)
+                    wifi_scan_update_cache();
+#endif
+                g_wifi_attempt = true;
+                g_wifi_deadline = esp_timer_get_time()/1000 + 30000; // Includes DHCP.
+                if (g_wifi_callbacks.on_connecting) g_wifi_callbacks.on_connecting(g_wifi_callbacks.user_ctx);
+                esp_err_t err = esp_wifi_connect();
+                if (err != ESP_OK) wifi_attempt_failed(WIFI_REASON_CONNECTION_FAIL);
+            }
+        }
+#if MAKERHUB_SOFTAP_IDLE_MS > 0
+        if (g_wifi_softap && g_wifi_ready) {
+            xSemaphoreTake(g_ap_clients_mutex, portMAX_DELAY);
+            for (unsigned i=0; i<4; ++i) {
+                ap_client_t *client=&g_ap_clients[i];
+                if (client->active && (TickType_t)(xTaskGetTickCount()-client->last_operation)>=pdMS_TO_TICKS(MAKERHUB_SOFTAP_IDLE_MS)) {
+                    if (esp_wifi_deauth_sta(client->aid)==ESP_OK) client->active=false;
+                }
+            }
+            xSemaphoreGive(g_ap_clients_mutex);
+        }
+#endif
+    }
 }
 
+static void wifi_init(void)
+{
+    g_wifi_events = xQueueCreate(32, sizeof(wifi_message_t));
+    g_ap_clients_mutex = xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(g_wifi_events && g_ap_clients_mutex ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    g_comm_ctx.sta_netif = esp_netif_create_default_wifi_sta();
+    g_ap_netif = esp_netif_create_default_wifi_ap();
+    ESP_ERROR_CHECK(g_comm_ctx.sta_netif && g_ap_netif ? ESP_OK : ESP_ERR_NO_MEM);
+    // Default AP netif provides DHCP at 192.168.4.1/24.
+    wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&config));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL));
+    ESP_ERROR_CHECK(xTaskCreate(wifi_maintenance_task, "wifi_maintenance", 6144, NULL, 4, NULL)==pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+}
+
+void makerhub_wifi_set_event_callbacks(const makerhub_wifi_event_callbacks_t *callbacks)
+{
+    g_wifi_callbacks = callbacks ? *callbacks : (makerhub_wifi_event_callbacks_t){0};
+}
+bool wifi_is_connected(void) { return g_wifi_ready; }
 bool wifi_wait_connected(int timeout_ms)
 {
     TickType_t start = xTaskGetTickCount();
     while (!g_wifi_ready) {
-        if (timeout_ms >= 0 && (TickType_t)(xTaskGetTickCount() - start) >= pdMS_TO_TICKS(timeout_ms)) {
-            return false;
-        }
+        if (timeout_ms >= 0 && (TickType_t)(xTaskGetTickCount()-start)>=pdMS_TO_TICKS(timeout_ms)) return false;
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     return true;
 }
-
 void wifi_get_ip(char *ip, size_t size)
 {
-    if (!ip || size == 0) return;
+    if (!ip || !size) return;
     if (!g_state_mutex) { snprintf(ip, size, "0.0.0.0"); return; }
     xSemaphoreTake(g_state_mutex, portMAX_DELAY);
     snprintf(ip, size, "%s", g_comm_ctx.ip);
     xSemaphoreGive(g_state_mutex);
-}
-
-#endif
-
-
-#if MAKERHUB_WIFI_ENABLED && MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
-static void wifi_maintenance_task(void *arg)
-{
-    while (1) {
-        xSemaphoreTake(g_wifi_mutex, portMAX_DELAY);
-        if (!g_wifi_ready && !g_wifi_connecting) {
-#if MAKERHUB_WIFI_SCAN_ENABLED
-            if (esp_timer_get_time() / 1000 - g_comm_ctx.last_scan_ts_ms >= MAKERHUB_WIFI_SCAN_INTERVAL_MS) {
-                wifi_scan_update_cache();
-            }
-#endif
-            if (g_wifi_callbacks.on_connecting) g_wifi_callbacks.on_connecting(g_wifi_callbacks.user_ctx);
-            g_wifi_connecting = true;
-            esp_err_t err = esp_wifi_connect();
-            if (err != ESP_OK) {
-                g_wifi_connecting = false;
-                ESP_LOGW(TAG, "Wi-Fi connect failed: %s", esp_err_to_name(err));
-            }
-        }
-        xSemaphoreGive(g_wifi_mutex);
-        vTaskDelay(pdMS_TO_TICKS(5000));
-    }
 }
 #endif
 
@@ -799,7 +822,7 @@ static void handle_config_update(const uint8_t *data, uint16_t len)
     xSemaphoreGive(g_config_mutex);
     const char *message = err == ESP_OK ? "" : (valid ? "nvs_save_failed" : "invalid_config");
 #if MAKERHUB_WIFI_ENABLED && MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
-    if (err == ESP_OK && wifi_changed) {
+    if (err == ESP_OK && wifi && (wifi_changed || g_wifi_state == MAKERHUB_WIFI_FAILED || g_wifi_softap)) {
         err = wifi_reload_from_nvs_and_reconnect();
         if (err != ESP_OK) message = "saved_but_wifi_apply_failed";
     }
@@ -857,7 +880,8 @@ static void handle_status_request(const uint8_t *data, uint16_t len)
     cJSON_AddItemToObject(data_obj, "psram", psram);
 
     cJSON *cpu = cJSON_CreateObject();
-    cJSON_AddNullToObject(cpu, "usage_pct"); // Runtime statistics are not enabled.
+    // Protocol requires a numeric value. CPU sampling is intentionally disabled.
+    cJSON_AddNumberToObject(cpu, "usage_pct", 0);
     cJSON_AddBoolToObject(cpu, "available", false);
     cJSON_AddItemToObject(data_obj, "cpu", cpu);
 
@@ -867,7 +891,11 @@ static void handle_status_request(const uint8_t *data, uint16_t len)
     cJSON_AddStringToObject(net,
                             "state",
                             g_wifi_ready ? "connected" : "disconnected");
-    cJSON_AddStringToObject(net, "mode", MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_SOFTAP ? "softap" : "sta");
+    cJSON_AddStringToObject(net, "mode", g_wifi_softap ? "softap" : "sta");
+    cJSON_AddNumberToObject(net, "connection_state", g_wifi_state);
+    cJSON_AddNumberToObject(net, "failures", g_wifi_failures);
+    cJSON_AddNumberToObject(net, "max_failures", g_wifi_max_failures);
+    cJSON_AddBoolToObject(net, "auto_softap", g_wifi_auto_softap);
     cJSON_AddStringToObject(net, "ip",   g_comm_ctx.ip);
     cJSON_AddStringToObject(net, "ssid", g_comm_ctx.ssid);
 
@@ -1056,10 +1084,6 @@ void makerhub_init(void)
     g_config_mutex = xSemaphoreCreateMutex();
     g_ntp_mutex = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(g_state_mutex && g_config_mutex && g_ntp_mutex ? ESP_OK : ESP_ERR_NO_MEM);
-#if MAKERHUB_WIFI_ENABLED && MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
-    g_wifi_mutex = xSemaphoreCreateMutex();
-    ESP_ERROR_CHECK(g_wifi_mutex ? ESP_OK : ESP_ERR_NO_MEM);
-#endif
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -1069,23 +1093,14 @@ void makerhub_init(void)
     ret = read_config_from_nvs(&g_config);
     if (ret != ESP_OK) ESP_LOGW(TAG, "Config load failed: %s", esp_err_to_name(ret));
 
+    uart_protocol_init(); // Device information stays available before networking starts.
 #if MAKERHUB_WIFI_ENABLED
-#if MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_SOFTAP
-    wifi_init_softap();
-#else
-    wifi_init_sta();
+    wifi_init();
 #endif
-#endif
-
-#if MAKERHUB_WIFI_ENABLED && MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
-    BaseType_t task_ok = xTaskCreate(wifi_maintenance_task, "wifi_maintenance", 4096, NULL, 4, NULL);
-    ESP_ERROR_CHECK(task_ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-#endif
-    uart_protocol_init();
     initialized = true;
 }
 
-#if !MAKERHUB_WIFI_ENABLED || MAKERHUB_WIFI_MODE == MAKERHUB_WIFI_MODE_HOST
+#if !MAKERHUB_WIFI_ENABLED
 void makerhub_wifi_note_activity(uint32_t ip)
 {
     (void)ip;

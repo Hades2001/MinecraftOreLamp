@@ -410,7 +410,7 @@ void app_main(void)
     radar_init();
 
 #if MAKERHUB_WIFI_ENABLED
-    // Keep retrying: a router may become available long after boot.
+    // Ready when STA gets an IP or the fallback SoftAP starts.
     while (!wifi_wait_connected(10000)) {
         ESP_LOGI(TAG, "Waiting for network before starting HTTP server");
     }

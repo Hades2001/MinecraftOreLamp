@@ -13,14 +13,15 @@ int main(void)
     }
     lamp_state_t s={0,255,255,0,37,false};
     for(unsigned i=0;i<12;i++){
+        s.brightness=i%2 ? 0 : 37; // Each preset must undo previous dimming.
         unsigned next=ore_next_color(&s);assert(next==(i+1)%4);
-        assert(s.brightness==37 && !s.power);
+        assert(s.brightness==100 && !s.power);
         if(next==1)assert(s.r==255 && s.g==0 && s.b==0 && s.w==0);
         if(next==2)assert(s.r==0 && s.g==0 && s.b==0 && s.w==255);
         if(next==3)assert(s.r==255 && s.g==136 && s.b==0 && s.w==0);
         if(next==0)assert(s.r==0 && s.g==255 && s.b==255 && s.w==0);
     }
-    s=(lamp_state_t){1,2,3,4,0,true};assert(ore_next_color(&s)==0 && s.brightness==0 && s.power);
+    s=(lamp_state_t){1,2,3,4,0,true};assert(ore_next_color(&s)==0 && s.brightness==100 && s.power);
     assert(ORE_TAP_DEFAULT_DEBOUNCE_MS==180);
     assert(!ore_tap_valid_debounce(0) && !ore_tap_valid_debounce(49) && !ore_tap_valid_debounce(55) && !ore_tap_valid_debounce(1001));
     for(unsigned ms=50;ms<=1000;ms+=10){

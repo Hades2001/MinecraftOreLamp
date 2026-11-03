@@ -18,7 +18,8 @@ static inline uint8_t ore_tap_threshold(uint8_t sensitivity)
 }
 
 typedef struct { uint8_t r,g,b,w,brightness; bool power; } lamp_state_t;
-/* Same order and channels as the web presets. Custom colors restart at diamond. */
+/* Same order and channels as the web presets. Each selection restores full
+ * brightness while preserving power. Custom colors restart at diamond. */
 static inline unsigned ore_next_color(lamp_state_t *s)
 {
     static const uint8_t colors[4][4]={{0,255,255,0},{255,0,0,0},{0,0,0,255},{255,136,0,0}};
@@ -26,6 +27,7 @@ static inline unsigned ore_next_color(lamp_state_t *s)
     for(unsigned i=0;i<4;i++)
         if(s->r==colors[i][0] && s->g==colors[i][1] && s->b==colors[i][2] && s->w==colors[i][3]){next=(i+1)%4;break;}
     s->r=colors[next][0];s->g=colors[next][1];s->b=colors[next][2];s->w=colors[next][3];
+    s->brightness=100;
     return next;
 }
 typedef struct {
