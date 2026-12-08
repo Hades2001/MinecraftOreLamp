@@ -170,3 +170,9 @@ idf.py -B build/diagnostics -p /dev/ttyACM0 flash monitor
 # 测完退出 monitor，恢复正常版本，避免每次上电执行测试色：
 idf.py -p /dev/ttyACM0 flash
 ```
+
+## Ryzobee 平台接入
+
+固件已增加 MQTT mTLS 接入、状态心跳、命令回执与签名 OTA 处理。
+首次烧录、独立证书分区、OTA 公钥配置及测试方法见
+[接入说明](doucment/ryzobee-integration.md)。未安装正式 OTA 发布公钥时设备会拒绝升级。

@@ -1,4 +1,7 @@
 build/
 managed_components/
+ryzobee-device-firmware-docs/
+/tools/otatools
+certificate/
 __pycache__/
 *.py[cod]

@@ -1,5 +1,36 @@
 # 验证记录
 
+## 2026-11-03：生成 1.1.1 OTA 发布产物
+
+- 将 `CMakeLists.txt` 的默认应用版本提升为 `1.1.1`，并以 `PROJECT_VER=1.1.1`、无自测组件配置完成 ESP-IDF 构建。原始应用为 ESP32-S3 / `minecraft_ore_lamp`，镜像内版本 `1.1.1`，大小 1,224,576 字节，满足 3 MiB OTA 槽容量。
+- 按 `docs/firmware/04-ota-release-key.md` 使用 `tools/otatools/firmware-sign.py`，经原 Windows 用户的 Python/DPAPI 访问现有加密发布密钥，生成 `build/ota/minecraft_ore_lamp-1.1.1.ota.json`。没有重新生成密钥、导出明文口令或向平台上传私钥。目标硬件版本为 `1.0.0`。
+- 配套镜像为 `build/ota/minecraft_ore_lamp-1.1.1.bin`，SHA-256：`300198a2dc5f94f0d95c09c9f2076be228fc96ed7e13527f8d43d949c9079cc3`。签名 key_id 与设备已安装公钥一致：`c2993ab600ea2d3112b8ed86c09209b90325b148ac403224280002ea602aebf2`。
+- 使用 `certificate/release-public.pem` 独立验签并核对镜像型号、内置版本、长度及全文件摘要，通过；修改签名字节或固件摘要均被拒绝。产物不含自测组件。文件摘要保存在 `build/ota/SHA256SUMS`。
+- 本次未串口烧录新版本，设备保留 `1.1.0` 供 OTA 升级验证；尚未执行平台上传、发布和升级任务派发。
+- 记录：`build/validation/ryzobee-ota-1.1.1-build.log`、`ryzobee-ota-1.1.1-sign.log` 和 `ryzobee-ota-1.1.1-verify.json`。
+
+## 2026-11-03：安装 OTA 发布公钥（硬件 1.0.0）
+
+- 按用户确认的硬件版本 `1.0.0`，校验并导入 `certificate/release-public.pem`。公钥类型为 ECDSA P-256，SPKI DER SHA-256 / key_id 为 `c2993ab600ea2d3112b8ed86c09209b90325b148ac403224280002ea602aebf2`。
+- 通过 `/dev/ttyACM0` 校验硬件 MAC 和设备实际分区表后，仅重写 `identity` 分区（`0x612000`，64 KiB），Flash 哈希校验通过。应用仍为 `1.1.0`，Wi-Fi 和任务存储保留；更新前身份镜像保存在 `build/private/ryzobee-identity-before-release-key.bin`（0600）。
+- 真机重启后确认 `OTA key installed=1 hardware=1.0.0`；重新完成 NTP、生产 MQTT mTLS 连接及两个 QoS 1 下行主题订阅。首次和后续 30 秒状态均显示 `ota_ready=1`，并收到成功 PUBACK（reason 0）。
+- 当前 OTA 能力为协议 `ryzobee-ota-v1`、上述发布公钥、3 MiB 备用应用分区和已启用的回滚逻辑。后台设备档案及发布任务的硬件版本也须为 `1.0.0`。仍需平台派发由对应私钥签名的固件任务，才能验收真实下载、升级及回滚；本次未将能力就绪表述为已经完成 OTA 升级。
+- 日志：`build/validation/ryzobee-release-key-{provision,runtime,serial}.log`。
+
+## 2026-11-03：Ryzobee mTLS 接入与 OTA 请求
+
+- 目标真机 `/dev/ttyACM0`：ESP32-S3 rev 0.2、16 MiB Flash、MAC `68:EE:8F:E9:C6:24`，与用户提供的设备证书匹配。迁移前完整 Flash 备份为 `build/validation/pre-ryzobee-flash.bin`（0600）。保留原 Wi-Fi/灯具 NVS 地址，增加两个 3 MiB OTA 槽、OTA 元数据、独立身份和任务 NVS 分区。
+- ESP-IDF 5.3 构建、bootloader/分区表/应用及独立身份镜像烧录、Flash 哈希校验通过。最终正式应用为 `1.1.0`，1,224,576 字节；未包含设备私钥或可选自测代码。主机导入校验确认错误私钥、错误凭据 ID 会被拒绝。
+- 原配置无法连接接入点，3 次失败后正确回退 SoftAP。根据用户提供的现场配置，通过现有 UART 协议配网，连接 `LinkWIFI`，IP `10.0.0.63`；密码未写入源文件或本报告。
+- 正式固件真机通过证书链、公私钥、CN/SAN、eFuse MAC 和有效期校验；NTP 同步后与 `mqtt.ryzobee.com:8883` 建立 MQTT 5 双向 TLS 会话，两个精确下行主题获准 QoS 1 订阅。首次及每 30 秒完整状态上报收到成功 PUBACK（reason 0）。75 秒最终运行监测通过，未发现 panic、栈溢出或看门狗异常。一次测试连接超时后自动退避重连成功。
+- 可选自测固件在真机验证独立生成的 P-256 签名/SPKI key_id，以及元数据篡改、签名篡改、错误型号、越界尺寸、不可信 URL、模拟任务和未安装发布公钥的拒绝行为。还验证 65,536 字节 MQTT 分片重组、QoS 重复消息、NVS 结果读回与重放、错误分片偏移、retain 和主题隔离。自测使用专用临时命名空间，不向平台上报模拟任务结果；之后恢复正式固件。
+- 主机协议 ASan/UBSan 测试通过：UUID、版本字符、SHA-256 格式、UTC/偏移/闰日/无效时间、URL 白名单、重复 JSON 字段、尾随垃圾、NUL 及嵌套深度上限。HOST、SoftAP、SoftAP 空闲超时、关闭 Wi-Fi、关闭扫描、关闭 NTP、全部关闭 7 种编译配置均以 `-Werror` 通过。
+- 真机 HTTP 回归通过：HTML/图片、4 种预设、独立 RGBW、亮度边界、开关、非法参数拒绝及旧接口兼容，测试后恢复原灯光状态。
+- 原 UART 回归通过：状态查询、CRC 拒绝、同步恢复、超时、分片、1024 字节帧、非法配置、NVS 保存/复位读回及 30 次连续查询。测试后恢复原 slot1，网络保持连接；日志 `build/validation/ryzobee-uart.log`。
+- **验收边界**：生产 MQTT 传输层接入已确认，未用管理员会话核对后台业务入库或派发实际任务。首次联调时尚未提供正式 OTA 发布公钥和硬件版本，设备当时上报 `key_ids=[]/ready=false`；后续安装情况见下文。正式签名固件下载、升级启动、自检结果及掉电回滚尚未端到端验证。在线证书续签/过期恢复不在本次实现内，需离线更新身份包。
+- **独立硬件问题**：当前真机 RAD60 未收到有效帧，`comm_ok=0`，原 `hardware_smoke.py` 因雷达检查失败；不能将本次描述为整机所有外设通过。RGBW 和 LIS2DW12 初始化正常，网页及云接入正常。
+- 日志：`build/validation/ryzobee-{build,variants,identity,final-flash,test-build,test-flash,test-runtime,test-serial,final-runtime,final-serial,http,host-mtls}.log`。接入与复现步骤见 `doucment/ryzobee-integration.md`。
+
 ## 2026-11-02：同步 MakerHub 与矿石预设最大亮度（master）
 
 - 在 `master`（基线 `1d98711`）同步 `SkeletonLamp` 的 `87f953e`：`makerhub.c` 与来源逐字节一致；头文件只保留主分支的 `MountainLight` 热点前缀及 60000 ms 空闲断开默认值。包含 3 次失败回退 SoftAP、可配置回退开关/失败次数、运行状态查询和热点重新配网。未合入骷髅灯应用或其点阵/语音功能。

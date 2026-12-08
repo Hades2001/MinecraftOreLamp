@@ -22,6 +22,7 @@
 #include "yoke_rad60.h"
 
 #include "makerhub.h"
+#include "ryzobee.h"
 
 #define ORE_LED_COUNT 8
 // Actual module rate, verified with checksummed status/version responses.
@@ -408,6 +409,8 @@ void app_main(void)
     led_strip_init();
     ESP_ERROR_CHECK(ore_tap_start(lamp_tapped));
     radar_init();
+    esp_err_t cloud_err = ryzobee_start();
+    if (cloud_err != ESP_OK) ESP_LOGE(TAG, "Ryzobee start: %s", esp_err_to_name(cloud_err));
 
 #if MAKERHUB_WIFI_ENABLED
     // Ready when STA gets an IP or the fallback SoftAP starts.
